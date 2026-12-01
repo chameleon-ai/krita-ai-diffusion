@@ -50,6 +50,29 @@ There is a list with [recommended checkpoints](/models?set-optional=true&arch-sd
 default styles. But they are not required, you can use any checkpoint you like
 as long as the [base model](/base-models) is supported.
 
+## RMBG 3.0
+The [RMBG 3.0](https://huggingface.co/briaai/RMBG-3.0) background-removal model
+(see [Edit Models](/edit-models)) is supported with **local servers only**. Because its weights are licensed under
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) (non-commercial
+only), they are **not** offered by the managed server or the download script. To
+use it with a custom server:
+
+* Upgrade to **ComfyUI 0.46.0 or newer**, which provides the Fibo 2.0 nodes
+  (`TextEncodeFibo2` and `CLIPLoader` with `type="fibo2"`).
+* Download the three model files from the
+  <ExternalLink href="https://huggingface.co/briaai/RMBG-3.0-Comfy">RMBG-3.0-Comfy</ExternalLink>
+  repository and place them in the matching ComfyUI folders:
+
+  | File | ComfyUI folder |
+  | --- | --- |
+  | `rmbg3_int8_convrot.safetensors` | `models/diffusion_models/` |
+  | `qwen3vl_4b_int8_convrot.safetensors` | `models/text_encoders/` |
+  | `flux2-vae.safetensors` | `models/vae/` |
+
+The `flux2-vae.safetensors` file is the same VAE used by Flux 2, so you may already
+have it. Once the files are in place, the built-in _RMBG 3.0_ style recognizes the
+model and the "Edit" button produces a transparent cutout layer.
+
 ## Download Script
 Instead of downloading models manually you can use the
 [download_models.py](https://github.com/Acly/krita-ai-diffusion/blob/main/scripts/download_models.py)

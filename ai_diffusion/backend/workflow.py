@@ -50,6 +50,15 @@ from .comfy_workflow import (
 from .resolution import ScaledExtent, ScaleMode, TileLayout, get_inpaint_reference
 from .resources import Arch, ControlMode, ResourceId, ResourceKind, UpscalerName
 
+# RMBG-3.0 must receive exactly this instruction to render an alpha matte.
+# A changed or missing instruction produces a coloured image instead of a matte.
+_rmbg3_instruction = (
+    '{"edit_instruction": "Generate a detailed grayscale alpha matte. '
+    "Map the opaque foreground to white and the background to black. "
+    "Produce soft, anti-aliased grayscale gradients at the edges of the subject "
+    'to represent fine details and transparency."}'
+)
+
 
 def detect_inpaint_mode(extent: Extent, area: Bounds):
     if area.width >= extent.width or area.height >= extent.height:
@@ -174,6 +183,8 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
                 clip = w.load_clip(te["ministral"], type="flux2")
             case Arch.krea2:
                 clip = w.load_clip(te["qwen_3vl_4b"], type="krea2")
+            case Arch.rmbg3:
+                clip = w.load_clip(te["qwen3vl_4b"], type="fibo2")
             case Arch.qwen2:
                 clip = w.load_clip(te["qwen_3vl_8b"], type="qwen_image")
             case _:
@@ -532,6 +543,13 @@ def encode_prompt(
     Returns positive/negative conditioning, and sometimes the VAE-encoded `image` for reuse.
     """
     arch = clip.arch
+    if arch is Arch.rmbg3:
+        # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
+        # The user prompt is ignored: the fixed matte instruction is mandatory.
+        if image is None:
+            raise ValueError("RMBG-3.0 requires a source image")
+        prompt, latent = w.text_encode_fibo2(clip.model, image, _rmbg3_instruction, vae)
+        return prompt, latent
     ref_images = [image] if cond.edit_reference and image is not None else []
     ref_images += [c.image.load(w) for c in cond.all_control if c.mode.is_ip_adapter]
 
@@ -1172,6 +1190,14 @@ def refine(
     sampler_params = _sampler_params(sampling, extent.desired)
     sampler = w.sampler_custom_advanced(model, prompt, latent_batch, models.arch, **sampler_params)
     out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
+    if models.arch is Arch.rmbg3:
+        # The decoded image is a grayscale alpha matte (white = foreground).
+        # Apply it as the alpha channel of the original image and skip
+        # NSFW filter / scaling, which would resample or flatten the matte.
+        matte = w.image_to_mask(out_image)
+        out_image = w.join_image_with_alpha(in_image, matte)
+        w.send_image(out_image)
+        return w
     out_image = w.nsfw_filter(out_image, sensitivity=misc.nsfw_filter)
     out_image = scale_to_target(extent, w, out_image, models)
     w.send_image(out_image)
@@ -1199,6 +1225,24 @@ def refine_region(
 
     in_image = w.load_image(ensure(images.initial_image), alpha=models.arch.supports_alpha)
     in_image = scale_to_initial(extent, w, in_image, models)
+    if models.arch is Arch.rmbg3:
+        # Produce a full-image alpha matte and apply it to the source, then crop to the
+        # selected region. The selection is only used as a compositing boundary; the matte
+        # itself is computed over the whole image (the model is not selection-aware).
+        prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
+        latent_batch = w.batch_latent(ensure(latent), misc.batch_count)
+        sampler_params = _sampler_params(sampling, extent.initial)
+        sampler = w.sampler_custom_advanced(
+            model, prompt, latent_batch, models.arch, **sampler_params
+        )
+        out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
+        matte = w.image_to_mask(out_image)
+        out_image = w.join_image_with_alpha(in_image, matte)
+        out_image = scale_to_target(extent, w, out_image, models)
+        if extent.target != inpaint.target_bounds.extent:
+            out_image = w.crop_image(out_image, inpaint.target_bounds)
+        w.send_image(out_image)
+        return w
     in_mask = w.load_mask(ensure(images.hires_mask))
     in_mask = apply_grow_feather(w, in_mask, inpaint)
     initial_mask = scale_to_initial(extent, w, in_mask, models, is_mask=True)
@@ -1528,6 +1572,10 @@ _control_instructions = {
 
 
 def build_instructions(cond: ConditioningInput, arch: Arch, inpaint: InpaintMode | None):
+    if arch is Arch.rmbg3:
+        # The fixed matte instruction is applied in encode_prompt; the user prompt is ignored.
+        # Do not prepend inpaint-mode / control instructions, which would corrupt it.
+        return cond.positive
     instructions = ""
 
     if not cond.edit_reference and arch.supports_edit:

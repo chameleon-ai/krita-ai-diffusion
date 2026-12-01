@@ -52,6 +52,7 @@ The Krita Plugin currently supports the following edit model architectures:
 * Flux Kontext
 * Flux 2 Klein _(experimental)_
 * Qwen Image Edit _(experimental)_
+* RMBG 3.0 _(background removal, experimental)_
 
 ### How to Use Edit Models
 This section uses the _Flux Kontext_ model as an example. The steps are the same
@@ -107,6 +108,33 @@ for other supported edit models.
 
     ![Edit model steps](../../assets/edit-models/edit-steps.webp)
 </Steps>
+
+### RMBG 3.0 — Background Removal
+
+**RMBG 3.0** is a specialized edit model which removes the background of an image,
+producing a **transparent cutout** of the main subject. Instead of a text-guided
+repaint it renders a soft grayscale *alpha matte* (white = foreground, black =
+background) and applies it as the alpha channel of your original image. The result
+is placed on a new layer, so you keep the original pixels and can still adjust the
+cutout afterwards.
+
+A few things are different from the other edit models:
+
+* **The prompt is ignored.** RMBG 3.0 always renders an alpha matte using a fixed
+  internal instruction. Whatever you type in the prompt field has no effect (yet).
+* **It is edit-only.** There is no "Generate" mode for this model.
+* **Local server only.** The RMBG 3.0 weights are licensed under
+  [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
+  (non-commercial only), so they are not offered by the managed server or the
+  download script. You install the three model files manually — see the
+  [ComfyUI Setup](/comfyui-setup) guide.
+
+<Aside type="note">
+The matte is computed over the whole visible image at the model's trained
+resolution (around 1MP) and then resized back to your image, so it works best with
+a clearly defined subject. A selection constrains where the cutout is placed, but
+the matte itself is always computed over the full image.
+</Aside>
 
 ### Combining multiple images
 

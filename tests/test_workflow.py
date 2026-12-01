@@ -29,7 +29,7 @@ from ai_diffusion.backend.comfy_client import ComfyClient
 from ai_diffusion.backend.comfy_workflow import ComfyWorkflow
 from ai_diffusion.backend.resources import ControlMode, ResourceKind, resource_id
 from ai_diffusion.backend.workflow import detect_inpaint
-from ai_diffusion.files import File, FileCollection, FileLibrary, FileSource
+from ai_diffusion.files import File, FileCollection, FileFormat, FileLibrary, FileSource
 from ai_diffusion.image import Bounds, Extent, Image, ImageCollection, Mask
 from ai_diffusion.pose import Pose
 from ai_diffusion.settings import PerformanceSettings
@@ -268,6 +268,63 @@ def test_anima_lllite_control_workflow():
     assert w.root[str(model.node - 1)]["inputs"]["weights"] == "anima-lllite-anytest.safetensors"
     assert any(n["class_type"] == "ETN_control_load" for n in w.root.values())
     assert not any(n["class_type"] == "ControlNetLoader" for n in w.root.values())
+
+
+def test_rmbg3_cutout_workflow():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "rmbg3_int8_convrot.safetensors": CheckpointInfo(
+            "rmbg3_int8_convrot.safetensors", Arch.rmbg3, FileFormat.diffusion
+        )
+    }
+    models.resources["text_encoder-qwen3vl_4b-all"] = "qwen3vl_4b_int8_convrot.safetensors"
+    models.resources["vae-default-rmbg3"] = "flux2-vae.safetensors"
+
+    image = Image.create(Extent(512, 512))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("rmbg3_int8_convrot.safetensors", Arch.rmbg3)
+    sampling = SamplingInput("euler", "simple", 1.0, 4, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput(""), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.rmbg3))
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "TextEncodeFibo2",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+        "ImageToMask",
+        "JoinImageWithAlpha",
+        "BasicGuider",  # cfg == 1.0 -> no CFGGuider
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    assert "CFGGuider" not in types
+
+    unet = next(n for n in nodes.values() if n["class_type"] == "UNETLoader")
+    assert unet["inputs"]["unet_name"] == "rmbg3_int8_convrot.safetensors"
+    clip = next(n for n in nodes.values() if n["class_type"] == "CLIPLoader")
+    assert clip["inputs"]["type"] == "fibo2"
+    assert clip["inputs"]["clip_name"] == "qwen3vl_4b_int8_convrot.safetensors"
+    vae = next(n for n in nodes.values() if n["class_type"] == "VAELoader")
+    assert vae["inputs"]["vae_name"] == "flux2-vae.safetensors"
+
+    fibo2 = next(n for n in nodes.values() if n["class_type"] == "TextEncodeFibo2")
+    assert fibo2["inputs"]["prompt"] == workflow._rmbg3_instruction
+    assert "images.image_1" in fibo2["inputs"]
+
+    scheduler = next(n for n in nodes.values() if n["class_type"] == "BasicScheduler")
+    assert scheduler["inputs"]["steps"] == 4
+
+    # The final output must be the RGBA cutout (JoinImageWithAlpha), not a scaled/re-masked image.
+    save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
+    join_id = next(k for k, n in nodes.items() if n["class_type"] == "JoinImageWithAlpha")
+    assert save["inputs"]["images"] == [join_id, 0]
 
 
 def test_qwen21_turbo_sampling():
