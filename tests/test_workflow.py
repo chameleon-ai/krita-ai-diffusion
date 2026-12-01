@@ -300,7 +300,9 @@ def test_rmbg3_cutout_workflow():
         "SamplerCustomAdvanced",
         "VAEDecode",
         "ImageToMask",
+        "InvertMask",
         "JoinImageWithAlpha",
+        "ImageBatch",
         "BasicGuider",  # cfg == 1.0 -> no CFGGuider
     ):
         assert node_type in types, f"Missing {node_type}"
@@ -321,10 +323,25 @@ def test_rmbg3_cutout_workflow():
     scheduler = next(n for n in nodes.values() if n["class_type"] == "BasicScheduler")
     assert scheduler["inputs"]["steps"] == 4
 
-    # The final output must be the RGBA cutout (JoinImageWithAlpha), not a scaled/re-masked image.
+    # The final output must be a batch of two RGBA images (not a scaled/re-masked image):
+    # the background first, then the separated foreground. Since ComfyUI 0.46, ImageToMask
+    # does not invert the matte, and JoinImageWithAlpha applies alpha = 1 - mask, so the
+    # foreground cutout requires the inverted mask.
     save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
-    join_id = next(k for k, n in nodes.items() if n["class_type"] == "JoinImageWithAlpha")
-    assert save["inputs"]["images"] == [join_id, 0]
+    batch_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageBatch")
+    assert save["inputs"]["images"] == [batch_id, 0]
+
+    mask_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageToMask")
+    invert_id = next(k for k, n in nodes.items() if n["class_type"] == "InvertMask")
+    assert nodes[invert_id]["inputs"]["mask"] == [mask_id, 0]
+    joins = {
+        tuple(n["inputs"]["alpha"]): k
+        for k, n in nodes.items()
+        if n["class_type"] == "JoinImageWithAlpha"
+    }
+    assert set(joins) == {(mask_id, 0), (invert_id, 0)}
+    assert nodes[batch_id]["inputs"]["image1"] == [joins[(mask_id, 0)], 0]  # background
+    assert nodes[batch_id]["inputs"]["image2"] == [joins[(invert_id, 0)], 0]  # foreground
 
 
 def test_qwen21_turbo_sampling():

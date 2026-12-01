@@ -111,12 +111,13 @@ for other supported edit models.
 
 ### RMBG 3.0 — Background Removal
 
-**RMBG 3.0** is a specialized edit model which removes the background of an image,
-producing a **transparent cutout** of the main subject. Instead of a text-guided
-repaint it renders a soft grayscale *alpha matte* (white = foreground, black =
-background) and applies it as the alpha channel of your original image. The result
-is placed on a new layer, so you keep the original pixels and can still adjust the
-cutout afterwards.
+**RMBG 3.0** is a specialized edit model which separates the main subject of an
+image from its background. Instead of a text-guided repaint it renders a soft
+grayscale *alpha matte* (white = foreground, black = background) and applies it as
+the alpha channel of your original image. Applying the result places **two layers**
+on the canvas: a _Background_ layer with the subject cut out, and a _Foreground_
+layer containing only the separated subject. Since the original pixels are kept,
+you can still adjust both layers afterwards.
 
 A few things are different from the other edit models:
 
@@ -132,7 +133,7 @@ A few things are different from the other edit models:
 <Aside type="note">
 The matte is computed over the whole visible image at the model's trained
 resolution (around 1MP) and then resized back to your image, so it works best with
-a clearly defined subject. A selection constrains where the cutout is placed, but
+a clearly defined subject. A selection constrains where the layers are placed, but
 the matte itself is always computed over the full image.
 </Aside>
 
