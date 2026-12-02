@@ -319,6 +319,8 @@ def test_rmbg3_cutout_workflow():
     fibo2 = next(n for n in nodes.values() if n["class_type"] == "TextEncodeFibo2")
     assert fibo2["inputs"]["prompt"] == workflow._rmbg3_instruction
     assert "images.image_1" in fibo2["inputs"]
+    assert "TextGenerateV2" not in types
+    assert len([n for n in nodes.values() if n["class_type"] == "CLIPLoader"]) == 1
 
     scheduler = next(n for n in nodes.values() if n["class_type"] == "BasicScheduler")
     assert scheduler["inputs"]["steps"] == 4
@@ -342,6 +344,49 @@ def test_rmbg3_cutout_workflow():
     assert set(joins) == {(mask_id, 0), (invert_id, 0)}
     assert nodes[batch_id]["inputs"]["image1"] == [joins[(mask_id, 0)], 0]  # background
     assert nodes[batch_id]["inputs"]["image2"] == [joins[(invert_id, 0)], 0]  # foreground
+
+
+def test_rmbg3_subject_note_workflow():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "rmbg3_int8_convrot.safetensors": CheckpointInfo(
+            "rmbg3_int8_convrot.safetensors", Arch.rmbg3, FileFormat.diffusion
+        )
+    }
+    models.resources["text_encoder-qwen3vl_4b-all"] = "qwen3vl_4b_int8_convrot.safetensors"
+    models.resources["vae-default-rmbg3"] = "flux2-vae.safetensors"
+
+    image = Image.create(Extent(512, 512))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("rmbg3_int8_convrot.safetensors", Arch.rmbg3)
+    sampling = SamplingInput("euler", "simple", 1.0, 4, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("a glass vase on the left"), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.rmbg3))
+
+    nodes = w.root
+    clip_loaders = [n for n in nodes.values() if n["class_type"] == "CLIPLoader"]
+    assert len(clip_loaders) == 2
+    assert {n["inputs"]["type"] for n in clip_loaders} == {"fibo2", "stable_diffusion"}
+    assert {n["inputs"]["clip_name"] for n in clip_loaders} == {
+        "qwen3vl_4b_int8_convrot.safetensors"
+    }
+
+    generate_id = next(k for k, n in nodes.items() if n["class_type"] == "TextGenerateV2")
+    generate = nodes[generate_id]
+    assert generate["inputs"]["system_prompt"] == workflow._rmbg3_system_prompt
+    assert "a glass vase on the left" in generate["inputs"]["prompt"]
+    assert generate["inputs"]["use_default_template"] is True
+    assert generate["inputs"]["sampling_mode"] == "on"
+    assert generate["inputs"]["sampling_mode.seed"] == 0
+    assert generate["inputs"]["sampling_mode.top_k"] == 64
+    assert "images.image1" in generate["inputs"]
+
+    fibo2 = next(n for n in nodes.values() if n["class_type"] == "TextEncodeFibo2")
+    assert fibo2["inputs"]["prompt"] == [generate_id, 0]
+    assert any(n["class_type"] == "ImageBatch" for n in nodes.values())
 
 
 def test_qwen21_turbo_sampling():

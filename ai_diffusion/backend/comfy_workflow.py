@@ -714,8 +714,35 @@ class ComfyWorkflow:
         positive, negative, _ = self.add("TextEncodeQwenImage21", 3, **args)
         return ConditioningOutput(positive, negative)
 
+    def text_generate(self, clip: Output, prompt: str, image: Output, system_prompt: str):
+        # Vision LLM used by the template's auto_prompt branch to rewrite the matte instruction.
+        # Dynamic-combo parameters use dotted input names in the API format, like images.image_1.
+        generated, _ = self.add(
+            "TextGenerateV2",
+            2,
+            clip=clip,
+            prompt=prompt,
+            max_length=512,
+            sampling_mode="on",
+            thinking=True,
+            use_default_template=True,
+            mtp="auto",
+            system_prompt=system_prompt,
+            **{
+                "images.image1": image,  # TextGenerateV2 uses image1..image50 (no underscore)
+                "sampling_mode.temperature": 0.7,
+                "sampling_mode.top_k": 64,
+                "sampling_mode.top_p": 0.95,
+                "sampling_mode.min_p": 0.05,
+                "sampling_mode.repetition_penalty": 1.05,
+                "sampling_mode.presence_penalty": 0.0,
+                "sampling_mode.seed": 0,
+            },
+        )
+        return generated
+
     def text_encode_fibo2(
-        self, clip: Output, image: Output, prompt: str, vae: Output | None = None
+        self, clip: Output, image: Output, prompt: str | Output, vae: Output | None = None
     ):
         # Fibo 2.0 (RMBG-3.0): the node produces both the conditioning and the initial latent.
         # A single image is center-cropped by the node to its trained (~1MP) resolution.

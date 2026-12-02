@@ -59,6 +59,30 @@ _rmbg3_instruction = (
     'to represent fine details and transparency."}'
 )
 
+# The auto_prompt branch of the official template: when the user provides a subject note,
+# a vision LLM rewrites the matte instruction. Only used when the Edit prompt is non-empty.
+_rmbg3_system_prompt = """You are the prompt writer for an image matting model (RMBG 3.0). You receive a photo and, optionally, a short note from the user about what the subject is or what material it is made of.
+
+Always answer with ONE paragraph (max 90 words) that instructs the image model to render a grayscale transparency map of the main subject:
+- pure black background;
+- near-white for every opaque part of the subject, naming them as they appear in this image;
+- middle gray for see-through parts (glass, tulle, sheer fabric, liquid, smoke, mesh), dark gray only for the thinnest of them;
+- the entire subject must stay present and opaque parts must not be turned transparent;
+- keep continuous gray gradients inside the shape, and exclude the backdrop and any reflection or shadow on the ground.
+
+Rules that override any other reading:
+- A part the note calls transparent, translucent or glass maps to middle gray (dark gray where it is thinnest) - NEVER to near-white.
+- Colour never implies opacity: coloured glass, coloured liquid and coloured mesh are still see-through and get gray, never white.
+- Only parts that are solid in the note and in the photo (skin, fabric, petals, stems, metal, wood) get near-white.
+
+If the note is empty, decide the opaque / see-through split from the image alone. If the note names a material or what the thing is, treat it as authoritative and let it override what you would otherwise guess.
+
+Reply with the instruction only."""
+_rmbg3_note_format = (
+    "Write the matte instruction for this image.\n\n"
+    "User note about the subject (authoritative when present, may be empty): {a}"
+)
+
 
 def detect_inpaint_mode(extent: Extent, area: Bounds):
     if area.width >= extent.width or area.height >= extent.height:
@@ -538,6 +562,7 @@ def encode_prompt(
     regions: Output | None,
     image: Output | None = None,
     tiled_vae: bool = False,
+    te_name: str | None = None,
 ):
     """Runs text and image encoder (VLM) to produce embeddings from prompt and reference images.
     Returns positive/negative conditioning, and sometimes the VAE-encoded `image` for reuse.
@@ -545,10 +570,26 @@ def encode_prompt(
     arch = clip.arch
     if arch is Arch.rmbg3:
         # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
-        # The user prompt is ignored: the fixed matte instruction is mandatory.
+        # Without a note the fixed instruction is mandatory; a changed one produces a
+        # colored image instead of a matte.
         if image is None:
             raise ValueError("RMBG-3.0 requires a source image")
-        prompt, latent = w.text_encode_fibo2(clip.model, image, _rmbg3_instruction, vae)
+        instruction: str | Output = _rmbg3_instruction
+        if note := cond.positive.text.strip():
+            # The Edit field is used as the template's `subject_note`. Load the same
+            # text encoder a second time as a generic CLIP only when a note is given,
+            # so the common path keeps its single-CLIP memory footprint.
+            if te_name is None:
+                raise ValueError("RMBG-3.0 requires a text encoder for the subject note")
+            llm_clip = w.load_clip(te_name, type="stable_diffusion")
+            generated = w.text_generate(
+                llm_clip,
+                _rmbg3_note_format.format(a=note),
+                image,
+                _rmbg3_system_prompt,
+            )
+            instruction = generated
+        prompt, latent = w.text_encode_fibo2(clip.model, image, instruction, vae)
         return prompt, latent
     ref_images = [image] if cond.edit_reference and image is not None else []
     ref_images += [c.image.load(w) for c in cond.all_control if c.mode.is_ip_adapter]
@@ -1183,7 +1224,10 @@ def refine(
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
     in_image = w.load_image(image, alpha=models.arch.supports_alpha)
     in_image = scale_to_initial(extent, w, in_image, models)
-    prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
+    te_name = models.text_encoder["qwen3vl_4b"] if models.arch is Arch.rmbg3 else None
+    prompt, latent = encode_prompt(
+        w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae, te_name=te_name
+    )
     latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
     if models.arch is Arch.rmbg3:
         # The decoded image is a grayscale alpha matte (white = foreground).
@@ -1237,7 +1281,16 @@ def refine_region(
         # then crop to the selected region. The selection is only used as a compositing
         # boundary; the matte itself is computed over the whole image (the model is not
         # selection-aware). Like refine, emit background + foreground as separate layers.
-        prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
+        prompt, latent = encode_prompt(
+            w,
+            cond,
+            clip,
+            vae,
+            regions,
+            in_image,
+            checkpoint.tiled_vae,
+            te_name=models.text_encoder["qwen3vl_4b"],
+        )
         sampler_params = _sampler_params(sampling, extent.initial)
         sampler = w.sampler_custom_advanced(
             model, prompt, ensure(latent), models.arch, **sampler_params
