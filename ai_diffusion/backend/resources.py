@@ -93,6 +93,7 @@ class Arch(Enum):
     ernie = "ERNIE Image"
     krea2 = "Krea 2"
     rmbg3 = "RMBG 3.0"
+    sensenova = "SenseNova U1.6"
 
     auto = "Automatic"
     all = "All"
@@ -143,6 +144,9 @@ class Arch(Enum):
         # Only claim files named rmbg3, other Fibo 2.0 models are not supported (return None).
         if "rmbg3" in filename:
             return Arch.rmbg3
+        # SenseNova U1.6 reports an unknown base model, so it is detected by filename.
+        if string in {"sensenova", "sensenova_u15", "sensenova-u1.6"} or "sensenova" in filename:
+            return Arch.sensenova
         return None
 
     @staticmethod
@@ -206,7 +210,7 @@ class Arch(Enum):
 
     @property
     def is_edit(self):  # edit models make changes to input images
-        return self in [Arch.flux_k, Arch.qwen_e, Arch.qwen_e_p, Arch.rmbg3]
+        return self in [Arch.flux_k, Arch.qwen_e, Arch.qwen_e_p, Arch.rmbg3, Arch.sensenova]
 
     @property
     def supports_edit(self):  # includes text-to-image models that can also edit
@@ -260,6 +264,8 @@ class Arch(Enum):
                 return ["qwen_3vl_4b"]
             case Arch.rmbg3:
                 return ["qwen3vl_4b"]
+            case Arch.sensenova:
+                return []  # CLIP is embedded in the full checkpoint
             case _:
                 raise ValueError(f"Unsupported architecture: {self}")
 
@@ -285,6 +291,7 @@ class Arch(Enum):
             Arch.ernie,
             Arch.krea2,
             Arch.rmbg3,
+            Arch.sensenova,
         ]
 
 
@@ -428,7 +435,7 @@ class ControlMode(Enum):
 
     def can_substitute_instruction(self, arch: Arch):
         """True if this control mode is covered by instruction-following edit models."""
-        if arch.is_flux2 or arch is Arch.qwen2:
+        if arch.is_flux2 or arch is Arch.qwen2 or arch is Arch.sensenova:
             return self in [
                 ControlMode.style,
                 ControlMode.composition,
@@ -809,6 +816,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.lora, Arch.flux, "turbo"): ["flux.1-turbo"],
     resource_id(ResourceKind.lora, Arch.flux_k, "turbo"): ["flux.1-turbo"],
     resource_id(ResourceKind.lora, Arch.anima, "turbo"): ["anima-turbo-lora"],
+    resource_id(ResourceKind.lora, Arch.sensenova, "turbo"): ["sensenova_u1.6_8b_mot_8step_lora"],
     resource_id(ResourceKind.lora, Arch.sd15, ControlMode.face): ["ip-adapter-faceid-plusv2_sd15_lora", "ip-adapter-faceid-plus_sd15_lora"],
     resource_id(ResourceKind.lora, Arch.sdxl, ControlMode.face): ["ip-adapter-faceid-plusv2_sdxl_lora", "ip-adapter-faceid_sdxl_lora"],
     resource_id(ResourceKind.lora, Arch.flux, ControlMode.depth): ["flux1-depth"],

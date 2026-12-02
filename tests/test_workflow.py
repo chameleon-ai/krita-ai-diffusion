@@ -415,6 +415,162 @@ def test_rmbg3_keeps_source_resolution():
     assert not any(n["class_type"] == "ImageScale" for n in w.root.values())
 
 
+def test_sensenova_edit_workflow():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "sensenova_u1.6_8b_mot_int8_convrot.safetensors": CheckpointInfo(
+            "sensenova_u1.6_8b_mot_int8_convrot.safetensors", Arch.sensenova, FileFormat.checkpoint
+        )
+    }
+
+    image = Image.create(Extent(1024, 1024))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("sensenova_u1.6_8b_mot_int8_convrot.safetensors", Arch.sensenova)
+    sampling = SamplingInput("euler", "simple", 4.0, 50, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("", edit_reference=True), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(
+        w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.sensenova)
+    )
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "CheckpointLoaderSimple",
+        "CLIPTextEncode",
+        "HiDreamO1ReferenceImages",
+        "SenseNovaConditioning",
+        "EmptyHiDreamO1LatentImage",
+        "CFGGuider",
+        "BasicScheduler",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    # No external VAE/CLIP loading, no reference-latent / VLM edit encoding
+    for node_type in ("VAELoader", "CLIPLoader", "ReferenceLatent", "TextEncodeQwenImageEdit"):
+        assert node_type not in types, f"Unexpected {node_type}"
+
+    def node_id(node_type: str) -> str:
+        return next(k for k, n in nodes.items() if n["class_type"] == node_type)
+
+    checkpoint_id = node_id("CheckpointLoaderSimple")
+    reference_id = node_id("HiDreamO1ReferenceImages")
+    conditioning_id = node_id("SenseNovaConditioning")
+    latent_id = node_id("EmptyHiDreamO1LatentImage")
+    guider_id = node_id("CFGGuider")
+    decode_id = node_id("VAEDecode")
+
+    # The source image is attached as a raw reference, not VAE-encoded
+    image_id = node_id("ETN_LoadImageCache")
+    references = nodes[reference_id]["inputs"]
+    assert references["images.image_1"] == [image_id, 0]
+    clip_encodes = {k for k, n in nodes.items() if n["class_type"] == "CLIPTextEncode"}
+    assert len(clip_encodes) == 2  # positive and negative (cfg > 1)
+    assert references["positive"] in [[k, 0] for k in clip_encodes]
+    assert references["negative"] in [[k, 0] for k in clip_encodes]
+
+    # SenseNovaConditioning re-tokenizes with the checkpoint's embedded CLIP.
+    # DynamicCombo takes the option key as a string; ComfyUI rebuilds the dict.
+    conditioning = nodes[conditioning_id]["inputs"]
+    assert conditioning["task"] == "image"
+    assert conditioning["clip"] == [checkpoint_id, 1]
+    assert conditioning["conditioning"] == [reference_id, 0]
+    assert conditioning["negative"] == [reference_id, 1]
+
+    # The sampler consumes the re-tokenized conditioning (outputs 0 and 2)
+    guider = nodes[guider_id]["inputs"]
+    assert guider["positive"] == [conditioning_id, 0]
+    assert guider["negative"] == [conditioning_id, 2]
+    assert guider["cfg"] == pytest.approx(4.0)
+
+    # Pixel latents with dimensions divisible by 32, decoded with the checkpoint VAE
+    latent = nodes[latent_id]["inputs"]
+    assert latent["width"] % 32 == 0 and latent["height"] % 32 == 0
+    sampler_id = node_id("SamplerCustomAdvanced")
+    assert nodes[sampler_id]["inputs"]["latent_image"] == [latent_id, 0]
+    assert nodes[decode_id]["inputs"]["vae"] == [checkpoint_id, 2]
+
+
+def test_sensenova_t2i_workflow():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "sensenova_u1.6_8b_mot_int8_convrot.safetensors": CheckpointInfo(
+            "sensenova_u1.6_8b_mot_int8_convrot.safetensors", Arch.sensenova, FileFormat.checkpoint
+        )
+    }
+
+    image = Image.create(Extent(1024, 1024))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("sensenova_u1.6_8b_mot_int8_convrot.safetensors", Arch.sensenova)
+    sampling = SamplingInput("euler", "simple", 1.0, 8, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("a cat"), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(
+        w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.sensenova)
+    )
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    # Without edit_reference no images are attached, conditioning is plain text encoding
+    assert "HiDreamO1ReferenceImages" not in types
+    conditioning_id = next(
+        k for k, n in nodes.items() if n["class_type"] == "SenseNovaConditioning"
+    )
+    conditioning = nodes[conditioning_id]["inputs"]
+    assert conditioning["task"] == "image"
+    clip_encodes = {k for k, n in nodes.items() if n["class_type"] == "CLIPTextEncode"}
+    assert len(clip_encodes) == 1  # cfg 1.0 -> no negative prompt
+    assert conditioning["conditioning"] in [[k, 0] for k in clip_encodes]
+    assert "BasicGuider" in types and "CFGGuider" not in types
+
+
+def test_sensenova_lora_model_only():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "sensenova_u1.6_8b_mot_int8_convrot.safetensors": CheckpointInfo(
+            "sensenova_u1.6_8b_mot_int8_convrot.safetensors", Arch.sensenova, FileFormat.checkpoint
+        )
+    }
+    checkpoint = CheckpointInput(
+        "sensenova_u1.6_8b_mot_int8_convrot.safetensors",
+        Arch.sensenova,
+        loras=[LoraInput("sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors", 1.0)],
+    )
+
+    model, clip, vae = workflow.load_checkpoint_with_lora(w, checkpoint, models)
+
+    # Turbo LoRA is model-only, the pass-through VAE from the checkpoint is kept
+    assert w.root[str(model.node)]["class_type"] == "LoraLoaderModelOnly"
+    assert (
+        w.root[str(model.node)]["inputs"]["lora_name"]
+        == "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
+    )
+    assert "LoraLoader" not in {n["class_type"] for n in w.root.values()}
+    assert "VAELoader" not in {n["class_type"] for n in w.root.values()}
+    assert vae == workflow.Output(1, 2)  # output 2 of the checkpoint loader
+    assert clip.model == workflow.Output(1, 1)  # CLIP embedded in the checkpoint
+
+
+def test_sensenova_requires_full_checkpoint():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "sensenova_u1.6_8b_mot.safetensors": CheckpointInfo(
+            "sensenova_u1.6_8b_mot.safetensors", Arch.sensenova, FileFormat.diffusion
+        )
+    }
+    checkpoint = CheckpointInput("sensenova_u1.6_8b_mot.safetensors", Arch.sensenova)
+
+    with pytest.raises(RuntimeError, match=r"full SenseNova U1.6 checkpoint"):
+        workflow.load_checkpoint_with_lora(w, checkpoint, models)
+
+
 def test_qwen21_turbo_sampling():
     w = ComfyWorkflow()
     model = w.load_diffusion_model("qwen_image_2.1_turbo_int8_convrot.safetensors")

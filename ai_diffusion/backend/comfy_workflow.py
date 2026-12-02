@@ -590,8 +590,20 @@ class ComfyWorkflow:
             "T5TokenizerOptions", 1, clip=clip, min_padding=min_padding, min_length=min_length
         )
 
+    def empty_hidream_latent_image(self, extent: Extent, batch_size=1):
+        # Pixel latent (B, 3, H, W) in [-1, 1]; dims should be multiples of 32
+        return self.add(
+            "EmptyHiDreamO1LatentImage",
+            1,
+            width=extent.width,
+            height=extent.height,
+            batch_size=batch_size,
+        )
+
     def empty_latent_image(self, extent: Extent, arch: Arch, batch_size=1):
         w, h = extent.width, extent.height
+        if arch is Arch.sensenova:
+            return self.empty_hidream_latent_image(extent, batch_size)
         if arch.is_flux_like or arch.is_qwen_like or arch in (Arch.sd3, Arch.chroma, Arch.zimage):
             return self.add("EmptySD3LatentImage", 1, width=w, height=h, batch_size=batch_size)
         if arch.is_flux2 or arch is Arch.ernie:
@@ -759,6 +771,46 @@ class ComfyWorkflow:
             batch_size=1,
         )
         return ConditioningOutput(positive, negative), latent
+
+    def hidream_reference_images(self, positive: Output, negative: Output, images: list[Output]):
+        # Attaches raw IMAGE references (up to 5) to both conditionings
+        inputs = {"positive": positive, "negative": negative}
+        for i, image in enumerate(images):
+            inputs[f"images.image_{i + 1}"] = image
+        return self.add("HiDreamO1ReferenceImages", 2, **inputs)
+
+    def sensenova_conditioning(
+        self,
+        clip: Output,
+        positive: Output,
+        negative: Output,
+        *,
+        task: str = "image",
+        max_tokens: int = 1024,
+        samples: Output | None = None,
+        thinking: bool = True,
+    ):
+        # DynamicCombo: the API value is the option key (a string); ComfyUI
+        # reconstructs the {"task": key, ...} dict from dotted inputs itself.
+        inputs: dict[str, Any] = {
+            "clip": clip,
+            "conditioning": positive,
+            "negative": negative,
+            "task": task,
+            "max_tokens": max_tokens,
+        }
+        if task == "interleave":
+            inputs["task.thinking"] = thinking
+        if task in ("interleave", "self-correction") and samples is not None:
+            inputs["task.samples"] = samples
+        return self.add("SenseNovaConditioning", 4, **inputs)
+
+    def sensenova_decode(self, clip: Output, conditioning: Output, samples: Output | None = None):
+        # For interleave / self-correction pipelines
+        args = {"clip": clip, "conditioning": conditioning}
+        if samples is not None:
+            args["samples"] = samples
+        return self.add("SenseNovaInterleaveDecode", 3, **args)
 
     def join_image_with_alpha(self, image: Output, alpha: Output):
         # The mask is bilinearly resized to the image size and converted to alpha

@@ -170,6 +170,11 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
         case FileFormat.checkpoint:
             model, clip, vae = w.load_checkpoint(model_info.filename)
         case FileFormat.diffusion:
+            if arch is Arch.sensenova:
+                raise RuntimeError(
+                    f"Style checkpoint {checkpoint.checkpoint} must be the full SenseNova U1.6 "
+                    "checkpoint with embedded CLIP and VAE, not a standalone diffusion model"
+                )
             model = w.load_diffusion_model(model_info.filename)
         case _:
             raise RuntimeError(
@@ -217,9 +222,11 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
     if arch.supports_clip_skip and checkpoint.clip_skip != StyleSettings.clip_skip.default:
         clip = w.clip_set_last_layer(clip, (checkpoint.clip_skip * -1))
 
-    if checkpoint.vae and checkpoint.vae != StyleSettings.vae.default:
+    if arch is Arch.sensenova:
+        assert vae is not None  # the checkpoint contains the pass-through VAE
+    elif checkpoint.vae and checkpoint.vae != StyleSettings.vae.default:
         vae = w.load_vae(checkpoint.vae)
-    if vae is None:
+    elif vae is None:
         vae = w.load_vae(models.for_arch(arch).vae)
 
     support_fbc = arch in [Arch.flux, Arch.sd3] or arch.is_sdxl_like
@@ -227,7 +234,10 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
         model = w.easy_cache(model, arch)
 
     for lora in checkpoint.loras:
-        model, clip = w.load_lora(model, clip, lora.name, lora.strength, lora.strength)
+        if arch is Arch.sensenova:  # turbo LoRA is model-only
+            model = w.load_lora_model(model, lora.name, lora.strength)
+        else:
+            model, clip = w.load_lora(model, clip, lora.name, lora.strength, lora.strength)
 
     if arch is Arch.sd3:
         model = w.model_sampling_sd3(model)
@@ -591,6 +601,18 @@ def encode_prompt(
             instruction = generated
         prompt, latent = w.text_encode_fibo2(clip.model, image, instruction, vae)
         return prompt, latent
+    if arch is Arch.sensenova:
+        # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
+        # Source and control images are attached as raw references; the model generates from
+        # an empty pixel latent at the requested resolution.
+        positive = cond.positive.encode(w, clip, cond.style_prompt)
+        negative = cond.negative.encode(w, clip) if cond.negative else positive
+        refs = [image] if cond.edit_reference and image is not None else []
+        refs += [c.image.load(w) for c in cond.all_control if c.mode.is_ip_adapter]
+        if refs:
+            positive, negative = w.hidream_reference_images(positive, negative, refs[:5])
+        pos, _, neg, _ = w.sensenova_conditioning(clip.model, positive, negative)
+        return ConditioningOutput(pos, neg), None
     ref_images = [image] if cond.edit_reference and image is not None else []
     ref_images += [c.image.load(w) for c in cond.all_control if c.mode.is_ip_adapter]
 
@@ -1138,8 +1160,11 @@ def inpaint(
         )
         inpaint_model = model
     else:
-        latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
-        latent = w.set_latent_noise_mask(latent, inpaint_mask)
+        if models.arch is Arch.sensenova:  # pixel latent ignores the noise mask
+            latent = w.empty_latent_image(extent.initial, models.arch)
+        else:
+            latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
+            latent = w.set_latent_noise_mask(latent, inpaint_mask)
         inpaint_model = model
 
     latent = w.batch_latent(latent, misc.batch_count)
@@ -1232,7 +1257,10 @@ def refine(
     prompt, latent = encode_prompt(
         w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae, te_name=te_name
     )
-    latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
+    if models.arch is Arch.sensenova:  # pixel latent, model ignores encoded source pixels
+        latent = w.empty_latent_image(extent.initial, models.arch)
+    else:
+        latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
     if models.arch is Arch.rmbg3:
         # The decoded image is a grayscale alpha matte (white = foreground).
         # Since ComfyUI 0.46, ImageToMask no longer inverts the channel, and
@@ -1327,8 +1355,11 @@ def refine_region(
         inpaint_patch = w.load_fooocus_inpaint(**models.fooocus_inpaint)
         inpaint_model = w.apply_fooocus_inpaint(model, inpaint_patch, latent_inpaint)
     else:
-        latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
-        latent = w.set_latent_noise_mask(latent, initial_mask)
+        if models.arch is Arch.sensenova:  # selection is only a compositing boundary
+            latent = w.empty_latent_image(extent.initial, models.arch)
+        else:
+            latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
+            latent = w.set_latent_noise_mask(latent, initial_mask)
         inpaint_model = model
 
     latent = w.batch_latent(latent, misc.batch_count)
@@ -1626,6 +1657,7 @@ _layer_replace = {
     Arch.flux2_9b: "image {}",
     Arch.qwen_e_p: "Picture {}",
     Arch.qwen2: "<image{}>",
+    Arch.sensenova: "image {}",
 }
 _control_instructions = {
     ControlMode.style: "Apply the style from {}.",
