@@ -25,7 +25,7 @@ from ai_diffusion.backend.api import (
 )
 from ai_diffusion.backend.client import CheckpointInfo, Client, ClientEvent, ClientModels
 from ai_diffusion.backend.cloud_client import CloudClient
-from ai_diffusion.backend.comfy_client import ComfyClient
+from ai_diffusion.backend.comfy_client import ComfyClient, _find_text_encoder_models
 from ai_diffusion.backend.comfy_workflow import ComfyWorkflow
 from ai_diffusion.backend.resources import ControlMode, ResourceKind, resource_id
 from ai_diffusion.backend.workflow import detect_inpaint
@@ -555,6 +555,14 @@ def test_sensenova_lora_model_only():
     assert "VAELoader" not in {n["class_type"] for n in w.root.values()}
     assert vae == workflow.Output(1, 2)  # output 2 of the checkpoint loader
     assert clip.model == workflow.Output(1, 1)  # CLIP embedded in the checkpoint
+
+
+def test_sensenova_pe_text_encoder_discovery():
+    pe_i2i = "qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors"
+    pe_t2i = "qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors"
+    found = _find_text_encoder_models([pe_i2i, pe_t2i])
+    assert found[resource_id(ResourceKind.text_encoder, Arch.all, "sensenova_pe_i2i")] == pe_i2i
+    assert found[resource_id(ResourceKind.text_encoder, Arch.all, "sensenova_pe_t2i")] == pe_t2i
 
 
 def test_sensenova_turbo_lora_applied_once():

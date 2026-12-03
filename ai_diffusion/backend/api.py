@@ -111,6 +111,7 @@ class ConditioningInput:
     regions: list[RegionInput] = field(default_factory=list)
     language: str = ""
     edit_reference: bool = False  # use input image as conditioning reference
+    prompt_enhancer: bool = False  # rewrite the prompt with a vision LLM before encoding
 
 
 class InpaintMode(Enum):

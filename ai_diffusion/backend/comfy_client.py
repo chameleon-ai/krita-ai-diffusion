@@ -744,22 +744,13 @@ def find_model(model_list: Sequence[str], id: ResourceId):
 
 
 def _find_text_encoder_models(model_list: Sequence[str]):
+    # Derive the identifiers from search paths so new text encoders (e.g. the
+    # SenseNova prompt enhancers) are discovered without editing this list.
     kind = ResourceKind.text_encoder
-    tes = [
-        "clip_l",
-        "clip_g",
-        "t5",
-        "qwen",
-        "qwen_3_06b",
-        "qwen_3_4b",
-        "qwen_3_8b",
-        "qwen_3vl_4b",
-        "qwen_3vl_8b",
-        "qwen3vl_4b",
-        "ministral",
-    ]
     return {
-        resource_id(kind, Arch.all, te): _find_model(model_list, kind, Arch.all, te) for te in tes
+        id.string: _find_model(model_list, kind, Arch.all, id.identifier)
+        for id in (ResourceId.parse(key) for key in resources.search_paths)
+        if id.kind is kind and id.arch is Arch.all
     }
 
 

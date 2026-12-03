@@ -844,6 +844,13 @@ search_paths: dict[str, list[str]] = {
     # RMBG-3.0 (Fibo 2.0) uses a Qwen3-VL-4B text encoder, distinct from krea2's (different file/quantization).
     # Discovered under Arch.all like the other text encoders.
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen3vl_4b"): ["qwen3vl_4b_int8_convrot", "rmbg3*qwen3vl"],
+    # SenseNova prompt enhancer: separate Qwen3.5-9B VLM for rewriting instructions.
+    resource_id(ResourceKind.text_encoder, Arch.all, "sensenova_pe_i2i"): [
+        "qwen3.5_9b_qwen_image_2.1_pe_i2i"
+    ],
+    resource_id(ResourceKind.text_encoder, Arch.all, "sensenova_pe_t2i"): [
+        "qwen3.5_9b_qwen_image_2.1_pe_t2i"
+    ],
     resource_id(ResourceKind.vae, Arch.sd15, "default"): ["vae-ft-mse-840000-ema"],
     resource_id(ResourceKind.vae, Arch.sdxl, "default"): ["sdxl_vae"],
     resource_id(ResourceKind.vae, Arch.illu, "default"): ["sdxl_vae"],

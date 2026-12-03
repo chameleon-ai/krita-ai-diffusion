@@ -726,31 +726,40 @@ class ComfyWorkflow:
         positive, negative, _ = self.add("TextEncodeQwenImage21", 3, **args)
         return ConditioningOutput(positive, negative)
 
-    def text_generate(self, clip: Output, prompt: str, image: Output, system_prompt: str):
-        # Vision LLM used by the template's auto_prompt branch to rewrite the matte instruction.
+    def text_generate(
+        self,
+        clip: Output,
+        prompt: str | Output,
+        image: Output | None,
+        system_prompt: str,
+        *,
+        max_length: int = 512,
+        temperature: float = 0.7,
+        top_k: int = 64,
+    ):
+        # Vision LLM used by the template's auto_prompt branch to rewrite instructions.
         # Dynamic-combo parameters use dotted input names in the API format, like images.image_1.
-        generated, _ = self.add(
-            "TextGenerateV2",
-            2,
-            clip=clip,
-            prompt=prompt,
-            max_length=512,
-            sampling_mode="on",
-            thinking=True,
-            use_default_template=True,
-            mtp="auto",
-            system_prompt=system_prompt,
-            **{
-                "images.image1": image,  # TextGenerateV2 uses image1..image50 (no underscore)
-                "sampling_mode.temperature": 0.7,
-                "sampling_mode.top_k": 64,
-                "sampling_mode.top_p": 0.95,
-                "sampling_mode.min_p": 0.05,
-                "sampling_mode.repetition_penalty": 1.05,
-                "sampling_mode.presence_penalty": 0.0,
-                "sampling_mode.seed": 0,
-            },
-        )
+        inputs: dict[str, Any] = {
+            "clip": clip,
+            "prompt": prompt,
+            "max_length": max_length,
+            "sampling_mode": "on",
+            "thinking": True,
+            "use_default_template": True,
+            "mtp": "auto",
+            "system_prompt": system_prompt,
+            "sampling_mode.temperature": temperature,
+            "sampling_mode.top_k": top_k,
+            "sampling_mode.top_p": 0.95,
+            "sampling_mode.min_p": 0.05,
+            "sampling_mode.repetition_penalty": 1.05,
+            "sampling_mode.presence_penalty": 0.0,
+            "sampling_mode.seed": 0,
+        }
+        if image is not None:
+            # TextGenerateV2 uses image1..image50 (no underscore)
+            inputs["images.image1"] = image
+        generated, _ = self.add("TextGenerateV2", 2, **inputs)
         return generated
 
     def text_encode_fibo2(
