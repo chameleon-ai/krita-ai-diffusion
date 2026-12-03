@@ -8,6 +8,7 @@ import pytest
 
 from ai_diffusion.backend import workflow
 from ai_diffusion.backend.api import (
+    CheckpointInput,
     ConditioningInput,
     ControlInput,
     CustomWorkflowInput,
@@ -24,11 +25,11 @@ from ai_diffusion.backend.api import (
 )
 from ai_diffusion.backend.client import CheckpointInfo, Client, ClientEvent, ClientModels
 from ai_diffusion.backend.cloud_client import CloudClient
-from ai_diffusion.backend.comfy_client import ComfyClient
+from ai_diffusion.backend.comfy_client import ComfyClient, _find_text_encoder_models
 from ai_diffusion.backend.comfy_workflow import ComfyWorkflow
 from ai_diffusion.backend.resources import ControlMode, ResourceKind, resource_id
 from ai_diffusion.backend.workflow import detect_inpaint
-from ai_diffusion.files import File, FileCollection, FileLibrary, FileSource
+from ai_diffusion.files import File, FileCollection, FileFormat, FileLibrary, FileSource
 from ai_diffusion.image import Bounds, Extent, Image, ImageCollection, Mask
 from ai_diffusion.pose import Pose
 from ai_diffusion.settings import PerformanceSettings
@@ -116,6 +117,10 @@ def default_style(client: Client, arch=Arch.sd15):
         style.sampler = "Flux - Euler simple"
         style.cfg_scale = 3.5
         style.sampler_steps = 20
+    if arch is Arch.qwen2:
+        style.sampler = "Qwen Image 2.1 Turbo - Euler"
+        style.cfg_scale = 1.0
+        style.sampler_steps = 8
     return style
 
 
@@ -263,6 +268,386 @@ def test_anima_lllite_control_workflow():
     assert w.root[str(model.node - 1)]["inputs"]["weights"] == "anima-lllite-anytest.safetensors"
     assert any(n["class_type"] == "ETN_control_load" for n in w.root.values())
     assert not any(n["class_type"] == "ControlNetLoader" for n in w.root.values())
+
+
+def test_rmbg3_cutout_workflow():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "rmbg3_int8_convrot.safetensors": CheckpointInfo(
+            "rmbg3_int8_convrot.safetensors", Arch.rmbg3, FileFormat.diffusion
+        )
+    }
+    models.resources["text_encoder-qwen3vl_4b-all"] = "qwen3vl_4b_int8_convrot.safetensors"
+    models.resources["vae-default-rmbg3"] = "flux2-vae.safetensors"
+
+    image = Image.create(Extent(512, 512))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("rmbg3_int8_convrot.safetensors", Arch.rmbg3)
+    sampling = SamplingInput("euler", "simple", 1.0, 4, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput(""), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.rmbg3))
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "TextEncodeFibo2",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+        "ImageToMask",
+        "InvertMask",
+        "JoinImageWithAlpha",
+        "ImageBatch",
+        "BasicGuider",  # cfg == 1.0 -> no CFGGuider
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    assert "CFGGuider" not in types
+
+    unet = next(n for n in nodes.values() if n["class_type"] == "UNETLoader")
+    assert unet["inputs"]["unet_name"] == "rmbg3_int8_convrot.safetensors"
+    clip = next(n for n in nodes.values() if n["class_type"] == "CLIPLoader")
+    assert clip["inputs"]["type"] == "fibo2"
+    assert clip["inputs"]["clip_name"] == "qwen3vl_4b_int8_convrot.safetensors"
+    vae = next(n for n in nodes.values() if n["class_type"] == "VAELoader")
+    assert vae["inputs"]["vae_name"] == "flux2-vae.safetensors"
+
+    fibo2 = next(n for n in nodes.values() if n["class_type"] == "TextEncodeFibo2")
+    assert fibo2["inputs"]["prompt"] == workflow._rmbg3_instruction
+    assert "images.image_1" in fibo2["inputs"]
+    assert "TextGenerateV2" not in types
+    assert len([n for n in nodes.values() if n["class_type"] == "CLIPLoader"]) == 1
+
+    scheduler = next(n for n in nodes.values() if n["class_type"] == "BasicScheduler")
+    assert scheduler["inputs"]["steps"] == 4
+
+    # The final output must be a batch of two RGBA images (not a scaled/re-masked image):
+    # the background first, then the separated foreground. Since ComfyUI 0.46, ImageToMask
+    # does not invert the matte, and JoinImageWithAlpha applies alpha = 1 - mask, so the
+    # foreground cutout requires the inverted mask.
+    save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
+    batch_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageBatch")
+    assert save["inputs"]["images"] == [batch_id, 0]
+
+    mask_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageToMask")
+    invert_id = next(k for k, n in nodes.items() if n["class_type"] == "InvertMask")
+    assert nodes[invert_id]["inputs"]["mask"] == [mask_id, 0]
+    joins = {
+        tuple(n["inputs"]["alpha"]): k
+        for k, n in nodes.items()
+        if n["class_type"] == "JoinImageWithAlpha"
+    }
+    assert set(joins) == {(mask_id, 0), (invert_id, 0)}
+    assert nodes[batch_id]["inputs"]["image1"] == [joins[(mask_id, 0)], 0]  # background
+    assert nodes[batch_id]["inputs"]["image2"] == [joins[(invert_id, 0)], 0]  # foreground
+
+
+def test_rmbg3_subject_note_workflow():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "rmbg3_int8_convrot.safetensors": CheckpointInfo(
+            "rmbg3_int8_convrot.safetensors", Arch.rmbg3, FileFormat.diffusion
+        )
+    }
+    models.resources["text_encoder-qwen3vl_4b-all"] = "qwen3vl_4b_int8_convrot.safetensors"
+    models.resources["vae-default-rmbg3"] = "flux2-vae.safetensors"
+
+    image = Image.create(Extent(512, 512))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("rmbg3_int8_convrot.safetensors", Arch.rmbg3)
+    sampling = SamplingInput("euler", "simple", 1.0, 4, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("a glass vase on the left"), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.rmbg3))
+
+    nodes = w.root
+    clip_loaders = [n for n in nodes.values() if n["class_type"] == "CLIPLoader"]
+    assert len(clip_loaders) == 2
+    assert {n["inputs"]["type"] for n in clip_loaders} == {"fibo2", "stable_diffusion"}
+    assert {n["inputs"]["clip_name"] for n in clip_loaders} == {
+        "qwen3vl_4b_int8_convrot.safetensors"
+    }
+
+    generate_id = next(k for k, n in nodes.items() if n["class_type"] == "TextGenerateV2")
+    generate = nodes[generate_id]
+    assert generate["inputs"]["system_prompt"] == workflow._rmbg3_system_prompt
+    assert "a glass vase on the left" in generate["inputs"]["prompt"]
+    assert generate["inputs"]["use_default_template"] is True
+    assert generate["inputs"]["sampling_mode"] == "on"
+    assert generate["inputs"]["sampling_mode.seed"] == 0
+    assert generate["inputs"]["sampling_mode.top_k"] == 64
+    assert "images.image1" in generate["inputs"]
+
+    fibo2 = next(n for n in nodes.values() if n["class_type"] == "TextEncodeFibo2")
+    assert fibo2["inputs"]["prompt"] == [generate_id, 0]
+    assert any(n["class_type"] == "ImageBatch" for n in nodes.values())
+
+
+def test_rmbg3_keeps_source_resolution():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "rmbg3_int8_convrot.safetensors": CheckpointInfo(
+            "rmbg3_int8_convrot.safetensors", Arch.rmbg3, FileFormat.diffusion
+        )
+    }
+    models.resources["text_encoder-qwen3vl_4b-all"] = "qwen3vl_4b_int8_convrot.safetensors"
+    models.resources["vae-default-rmbg3"] = "flux2-vae.safetensors"
+
+    image = Image.create(Extent(1920, 1080))
+    # prepare_diffusion_input rounds 1080 up to 1088 (multiple of 16); RMBG must not resize to it.
+    extent = workflow.ScaledExtent(
+        Extent(1920, 1080), Extent(1920, 1088), Extent(1920, 1088), Extent(1920, 1080)
+    )
+    checkpoint = CheckpointInput("rmbg3_int8_convrot.safetensors", Arch.rmbg3)
+    sampling = SamplingInput("euler", "simple", 1.0, 4, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput(""), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.rmbg3))
+
+    assert not any(n["class_type"] == "ImageScale" for n in w.root.values())
+
+
+def test_sensenova_edit_workflow():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "sensenova_u1.6_8b_mot_int8_convrot.safetensors": CheckpointInfo(
+            "sensenova_u1.6_8b_mot_int8_convrot.safetensors", Arch.sensenova, FileFormat.checkpoint
+        )
+    }
+
+    image = Image.create(Extent(1024, 1024))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("sensenova_u1.6_8b_mot_int8_convrot.safetensors", Arch.sensenova)
+    sampling = SamplingInput("euler", "simple", 4.0, 50, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("", edit_reference=True), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(
+        w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.sensenova)
+    )
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "CheckpointLoaderSimple",
+        "CLIPTextEncode",
+        "HiDreamO1ReferenceImages",
+        "SenseNovaConditioning",
+        "EmptyHiDreamO1LatentImage",
+        "CFGGuider",
+        "BasicScheduler",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    # No external VAE/CLIP loading, no reference-latent / VLM edit encoding
+    for node_type in ("VAELoader", "CLIPLoader", "ReferenceLatent", "TextEncodeQwenImageEdit"):
+        assert node_type not in types, f"Unexpected {node_type}"
+
+    def node_id(node_type: str) -> str:
+        return next(k for k, n in nodes.items() if n["class_type"] == node_type)
+
+    checkpoint_id = node_id("CheckpointLoaderSimple")
+    reference_id = node_id("HiDreamO1ReferenceImages")
+    conditioning_id = node_id("SenseNovaConditioning")
+    latent_id = node_id("EmptyHiDreamO1LatentImage")
+    guider_id = node_id("CFGGuider")
+    decode_id = node_id("VAEDecode")
+
+    # The source image is attached as a raw reference, not VAE-encoded
+    image_id = node_id("ETN_LoadImageCache")
+    references = nodes[reference_id]["inputs"]
+    assert references["images.image_1"] == [image_id, 0]
+    clip_encodes = {k for k, n in nodes.items() if n["class_type"] == "CLIPTextEncode"}
+    assert len(clip_encodes) == 2  # positive and negative (cfg > 1)
+    assert references["positive"] in [[k, 0] for k in clip_encodes]
+    assert references["negative"] in [[k, 0] for k in clip_encodes]
+
+    # SenseNovaConditioning re-tokenizes with the checkpoint's embedded CLIP.
+    # DynamicCombo takes the option key as a string; ComfyUI rebuilds the dict.
+    conditioning = nodes[conditioning_id]["inputs"]
+    assert conditioning["task"] == "image"
+    assert conditioning["clip"] == [checkpoint_id, 1]
+    assert conditioning["conditioning"] == [reference_id, 0]
+    assert conditioning["negative"] == [reference_id, 1]
+
+    # The sampler consumes the re-tokenized conditioning (outputs 0 and 2)
+    guider = nodes[guider_id]["inputs"]
+    assert guider["positive"] == [conditioning_id, 0]
+    assert guider["negative"] == [conditioning_id, 2]
+    assert guider["cfg"] == pytest.approx(4.0)
+
+    # Pixel latents with dimensions divisible by 32, decoded with the checkpoint VAE
+    latent = nodes[latent_id]["inputs"]
+    assert latent["width"] % 32 == 0 and latent["height"] % 32 == 0
+    sampler_id = node_id("SamplerCustomAdvanced")
+    assert nodes[sampler_id]["inputs"]["latent_image"] == [latent_id, 0]
+    assert nodes[decode_id]["inputs"]["vae"] == [checkpoint_id, 2]
+
+
+def test_sensenova_t2i_workflow():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "sensenova_u1.6_8b_mot_int8_convrot.safetensors": CheckpointInfo(
+            "sensenova_u1.6_8b_mot_int8_convrot.safetensors", Arch.sensenova, FileFormat.checkpoint
+        )
+    }
+
+    image = Image.create(Extent(1024, 1024))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("sensenova_u1.6_8b_mot_int8_convrot.safetensors", Arch.sensenova)
+    sampling = SamplingInput("euler", "simple", 1.0, 8, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("a cat"), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(
+        w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.sensenova)
+    )
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    # Without edit_reference no images are attached, conditioning is plain text encoding
+    assert "HiDreamO1ReferenceImages" not in types
+    conditioning_id = next(
+        k for k, n in nodes.items() if n["class_type"] == "SenseNovaConditioning"
+    )
+    conditioning = nodes[conditioning_id]["inputs"]
+    assert conditioning["task"] == "image"
+    clip_encodes = {k for k, n in nodes.items() if n["class_type"] == "CLIPTextEncode"}
+    assert len(clip_encodes) == 1  # cfg 1.0 -> no negative prompt
+    assert conditioning["conditioning"] in [[k, 0] for k in clip_encodes]
+    assert "BasicGuider" in types and "CFGGuider" not in types
+
+
+def test_sensenova_lora_model_only():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "sensenova_u1.6_8b_mot_int8_convrot.safetensors": CheckpointInfo(
+            "sensenova_u1.6_8b_mot_int8_convrot.safetensors", Arch.sensenova, FileFormat.checkpoint
+        )
+    }
+    checkpoint = CheckpointInput(
+        "sensenova_u1.6_8b_mot_int8_convrot.safetensors",
+        Arch.sensenova,
+        loras=[LoraInput("sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors", 1.0)],
+    )
+
+    model, clip, vae = workflow.load_checkpoint_with_lora(w, checkpoint, models)
+
+    # Turbo LoRA is model-only, the pass-through VAE from the checkpoint is kept
+    assert w.root[str(model.node)]["class_type"] == "LoraLoaderModelOnly"
+    assert (
+        w.root[str(model.node)]["inputs"]["lora_name"]
+        == "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
+    )
+    assert "LoraLoader" not in {n["class_type"] for n in w.root.values()}
+    assert "VAELoader" not in {n["class_type"] for n in w.root.values()}
+    assert vae == workflow.Output(1, 2)  # output 2 of the checkpoint loader
+    assert clip.model == workflow.Output(1, 1)  # CLIP embedded in the checkpoint
+
+
+def test_sensenova_pe_text_encoder_discovery():
+    pe_i2i = "qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors"
+    pe_t2i = "qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors"
+    found = _find_text_encoder_models([pe_i2i, pe_t2i])
+    assert found[resource_id(ResourceKind.text_encoder, Arch.all, "sensenova_pe_i2i")] == pe_i2i
+    assert found[resource_id(ResourceKind.text_encoder, Arch.all, "sensenova_pe_t2i")] == pe_t2i
+
+
+def test_sensenova_turbo_lora_applied_once():
+    checkpoint = "sensenova_u1.6_8b_mot_int8_convrot.safetensors"
+    lora = "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
+    models = ClientModels()
+    models.checkpoints = {
+        checkpoint: CheckpointInfo(checkpoint, Arch.sensenova, FileFormat.checkpoint)
+    }
+    models.loras = [lora]
+    models.resources[resource_id(ResourceKind.lora, Arch.sensenova, "turbo")] = lora
+
+    style = Style(Path("default.json"))
+    style.architecture = Arch.sensenova
+    style.checkpoints = [checkpoint]
+    style.sampler = "SenseNova - Turbo"
+    style.loras.append({"name": lora, "strength": 1.0})
+
+    job = workflow.prepare(
+        WorkflowKind.generate,
+        Extent(1024, 1024),
+        ConditioningInput("a cat"),
+        style,
+        seed=42,
+        perf=default_perf,
+        models=models,
+        files=files,
+    )
+    assert job.models
+    assert [l.name for l in job.models.loras] == [lora]
+
+    w = workflow.create(job, models)
+    loaders = [n for n in w.root.values() if n["class_type"] == "LoraLoaderModelOnly"]
+    assert len(loaders) == 1
+    assert loaders[0]["inputs"]["lora_name"] == lora
+
+
+def test_sensenova_requires_full_checkpoint():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "sensenova_u1.6_8b_mot.safetensors": CheckpointInfo(
+            "sensenova_u1.6_8b_mot.safetensors", Arch.sensenova, FileFormat.diffusion
+        )
+    }
+    checkpoint = CheckpointInput("sensenova_u1.6_8b_mot.safetensors", Arch.sensenova)
+
+    with pytest.raises(RuntimeError, match=r"full SenseNova U1.6 checkpoint"):
+        workflow.load_checkpoint_with_lora(w, checkpoint, models)
+
+
+def test_qwen21_turbo_sampling():
+    w = ComfyWorkflow()
+    model = w.load_diffusion_model("qwen_image_2.1_turbo_int8_convrot.safetensors")
+    w.scheduler_sigmas(model, "qwen21_turbo", 8, Arch.qwen2)
+
+    manual = [n for n in w.root.values() if n["class_type"] == "ManualSigmas"]
+    assert len(manual) == 1
+    assert manual[0]["inputs"]["sigmas"] == (
+        "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
+    )
+    assert not any(n["class_type"] == "BasicScheduler" for n in w.root.values())
+
+
+def test_qwen21_turbo_sampler_override():
+    turbo = CheckpointInput("qwen_image_2.1_turbo_int8_convrot.safetensors", Arch.qwen2)
+    sampling = SamplingInput("dpmpp_2m", "karras", 5.5, 20, 10, 42)
+    workflow._fix_qwen21_turbo(turbo, sampling)
+    assert sampling.sampler == "euler"
+    assert sampling.scheduler == "qwen21_turbo"
+    assert sampling.total_steps == 8
+    assert sampling.start_step == 4
+
+    base = CheckpointInput("qwen_image_2.1_int8_convrot.safetensors", Arch.qwen2)
+    unchanged = SamplingInput("dpmpp_2m", "karras", 5.5, 20, 10, 42)
+    workflow._fix_qwen21_turbo(base, unchanged)
+    assert unchanged.sampler == "dpmpp_2m"
+    assert unchanged.scheduler == "karras"
+    assert unchanged.total_steps == 20
+
+    zimage = CheckpointInput("z_image_turbo_fp8_e4m3fn.safetensors", Arch.zimage)
+    other = SamplingInput("euler_ancestral", "sgm_uniform", 1.0, 8, 0, 7)
+    workflow._fix_qwen21_turbo(zimage, other)
+    assert other.sampler == "euler_ancestral"
+    assert other.scheduler == "sgm_uniform"
 
 
 def test_prepare_lora():
@@ -456,6 +841,22 @@ def test_generate(qtapp, client, extent: Extent):
     prompt = ConditioningInput("ship")
     job = create(WorkflowKind.generate, client, canvas=extent, cond=prompt)
     result = run_and_save(qtapp, client, job, f"test_generate_{extent.width}x{extent.height}")
+    assert result.extent == extent
+
+
+def test_generate_qwen21_turbo(qtapp, client):
+    if isinstance(client, CloudClient):
+        pytest.skip("Qwen Image 2.1 is not available on Cloud")
+    extent = Extent(1024, 1024)
+    prompt = ConditioningInput("ship")
+    job = create(
+        WorkflowKind.generate,
+        client,
+        canvas=extent,
+        cond=prompt,
+        style=default_style(client, Arch.qwen2),
+    )
+    result = run_and_save(qtapp, client, job, "test_generate_qwen21_turbo")
     assert result.extent == extent
 
 

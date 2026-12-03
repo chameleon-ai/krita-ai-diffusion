@@ -400,6 +400,10 @@ def civitai_arch(base_model: str):
         if "edit" in name:
             return Arch.qwen_e_p if "2509" in name or "2511" in name else Arch.qwen_e
         return Arch.qwen2 if "2512" in name else Arch.qwen
+    if "rmbg" in name:
+        return Arch.rmbg3
+    if "sensenova" in name or "u1.6" in name:
+        return Arch.sensenova
     return next((arch for arch in Arch if arch.value.lower() == name), None)
 
 

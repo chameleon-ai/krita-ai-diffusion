@@ -47,8 +47,42 @@ from .comfy_workflow import (
     Input,
     Output,
 )
+from .prompts import sensenova_pe_i2i, sensenova_pe_t2i
 from .resolution import ScaledExtent, ScaleMode, TileLayout, get_inpaint_reference
 from .resources import Arch, ControlMode, ResourceId, ResourceKind, UpscalerName
+
+# RMBG-3.0 must receive exactly this instruction to render an alpha matte.
+# A changed or missing instruction produces a coloured image instead of a matte.
+_rmbg3_instruction = (
+    '{"edit_instruction": "Generate a detailed grayscale alpha matte. '
+    "Map the opaque foreground to white and the background to black. "
+    "Produce soft, anti-aliased grayscale gradients at the edges of the subject "
+    'to represent fine details and transparency."}'
+)
+
+# The auto_prompt branch of the official template: when the user provides a subject note,
+# a vision LLM rewrites the matte instruction. Only used when the Edit prompt is non-empty.
+_rmbg3_system_prompt = """You are the prompt writer for an image matting model (RMBG 3.0). You receive a photo and, optionally, a short note from the user about what the subject is or what material it is made of.
+
+Always answer with ONE paragraph (max 90 words) that instructs the image model to render a grayscale transparency map of the main subject:
+- pure black background;
+- near-white for every opaque part of the subject, naming them as they appear in this image;
+- middle gray for see-through parts (glass, tulle, sheer fabric, liquid, smoke, mesh), dark gray only for the thinnest of them;
+- the entire subject must stay present and opaque parts must not be turned transparent;
+- keep continuous gray gradients inside the shape, and exclude the backdrop and any reflection or shadow on the ground.
+
+Rules that override any other reading:
+- A part the note calls transparent, translucent or glass maps to middle gray (dark gray where it is thinnest) - NEVER to near-white.
+- Colour never implies opacity: coloured glass, coloured liquid and coloured mesh are still see-through and get gray, never white.
+- Only parts that are solid in the note and in the photo (skin, fabric, petals, stems, metal, wood) get near-white.
+
+If the note is empty, decide the opaque / see-through split from the image alone. If the note names a material or what the thing is, treat it as authoritative and let it override what you would otherwise guess.
+
+Reply with the instruction only."""
+_rmbg3_note_format = (
+    "Write the matte instruction for this image.\n\n"
+    "User note about the subject (authoritative when present, may be empty): {a}"
+)
 
 
 def detect_inpaint_mode(extent: Extent, area: Bounds):
@@ -115,6 +149,17 @@ def _sampler_params(sampling: SamplingInput, extent: Extent, strength: float | N
     return params
 
 
+def _fix_qwen21_turbo(checkpoint: CheckpointInput, sampling: SamplingInput):
+    if checkpoint.version is not Arch.qwen2 or "turbo" not in checkpoint.checkpoint.lower():
+        return
+    sampling.sampler = "euler"
+    sampling.scheduler = "qwen21_turbo"
+    if sampling.total_steps != 8:  # scale partial denoise onto the fixed 8-step schedule
+        ratio = sampling.start_step / max(1, sampling.total_steps)
+        sampling.start_step = min(7, round(8 * ratio))
+        sampling.total_steps = 8
+
+
 def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, models: ClientModels):
     arch = checkpoint.version
     model_info = models.checkpoints.get(checkpoint.checkpoint)
@@ -126,6 +171,11 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
         case FileFormat.checkpoint:
             model, clip, vae = w.load_checkpoint(model_info.filename)
         case FileFormat.diffusion:
+            if arch is Arch.sensenova:
+                raise RuntimeError(
+                    f"Style checkpoint {checkpoint.checkpoint} must be the full SenseNova U1.6 "
+                    "checkpoint with embedded CLIP and VAE, not a standalone diffusion model"
+                )
             model = w.load_diffusion_model(model_info.filename)
         case _:
             raise RuntimeError(
@@ -163,6 +213,8 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
                 clip = w.load_clip(te["ministral"], type="flux2")
             case Arch.krea2:
                 clip = w.load_clip(te["qwen_3vl_4b"], type="krea2")
+            case Arch.rmbg3:
+                clip = w.load_clip(te["qwen3vl_4b"], type="fibo2")
             case Arch.qwen2:
                 clip = w.load_clip(te["qwen_3vl_8b"], type="qwen_image")
             case _:
@@ -171,9 +223,11 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
     if arch.supports_clip_skip and checkpoint.clip_skip != StyleSettings.clip_skip.default:
         clip = w.clip_set_last_layer(clip, (checkpoint.clip_skip * -1))
 
-    if checkpoint.vae and checkpoint.vae != StyleSettings.vae.default:
+    if arch is Arch.sensenova:
+        assert vae is not None  # the checkpoint contains the pass-through VAE
+    elif checkpoint.vae and checkpoint.vae != StyleSettings.vae.default:
         vae = w.load_vae(checkpoint.vae)
-    if vae is None:
+    elif vae is None:
         vae = w.load_vae(models.for_arch(arch).vae)
 
     support_fbc = arch in [Arch.flux, Arch.sd3] or arch.is_sdxl_like
@@ -181,7 +235,10 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
         model = w.easy_cache(model, arch)
 
     for lora in checkpoint.loras:
-        model, clip = w.load_lora(model, clip, lora.name, lora.strength, lora.strength)
+        if arch is Arch.sensenova:  # turbo LoRA is model-only
+            model = w.load_lora_model(model, lora.name, lora.strength)
+        else:
+            model, clip = w.load_lora(model, clip, lora.name, lora.strength, lora.strength)
 
     if arch is Arch.sd3:
         model = w.model_sampling_sd3(model)
@@ -407,6 +464,7 @@ class Conditioning:
     regions: list[Region] = field(default_factory=list)
     style_prompt: str = ""
     edit_reference: bool = False
+    prompt_enhancer: bool = False
 
     @staticmethod
     def from_input(i: ConditioningInput, sampling: SamplingInput | None):
@@ -418,6 +476,7 @@ class Conditioning:
             [Region.from_input(r, idx, i.language) for idx, r in enumerate(i.regions)],
             i.style,
             i.edit_reference,
+            i.prompt_enhancer,
         )
 
     def copy(self):
@@ -428,6 +487,7 @@ class Conditioning:
             [r.copy() for r in self.regions],
             self.style_prompt,
             self.edit_reference,
+            self.prompt_enhancer,
         )
 
     def downscale(self, original: Extent, target: Extent):
@@ -508,6 +568,35 @@ def apply_reference_conditioning(
     return prompt, input_latent
 
 
+def _sensenova_pe_names(models: ModelDict):
+    return {
+        "i2i": models.text_encoder.find("sensenova_pe_i2i"),
+        "t2i": models.text_encoder.find("sensenova_pe_t2i"),
+    }
+
+
+def _enhance_sensenova_prompt(
+    w: ComfyWorkflow,
+    prompt: str | Output,
+    image: Output | None,
+    pe_names: dict[str, str | None],
+):
+    has_image = image is not None
+    name = pe_names["i2i"] if has_image else pe_names["t2i"]
+    if name is None:
+        raise ValueError(_("Prompt enhancer requires a SenseNova PE text encoder on the server"))
+    pe_clip = w.load_clip(name, type="stable_diffusion")
+    return w.text_generate(
+        pe_clip,
+        prompt,
+        image,
+        sensenova_pe_i2i if has_image else sensenova_pe_t2i,
+        max_length=8192 if has_image else 4096,
+        temperature=1.0,
+        top_k=20,
+    )
+
+
 def encode_prompt(
     w: ComfyWorkflow,
     cond: Conditioning,
@@ -516,11 +605,53 @@ def encode_prompt(
     regions: Output | None,
     image: Output | None = None,
     tiled_vae: bool = False,
+    te_name: str | None = None,
+    pe_names: dict[str, str | None] | None = None,
 ):
     """Runs text and image encoder (VLM) to produce embeddings from prompt and reference images.
     Returns positive/negative conditioning, and sometimes the VAE-encoded `image` for reuse.
     """
     arch = clip.arch
+    if arch is Arch.rmbg3:
+        # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
+        # Without a note the fixed instruction is mandatory; a changed one produces a
+        # colored image instead of a matte.
+        if image is None:
+            raise ValueError("RMBG-3.0 requires a source image")
+        instruction: str | Output = _rmbg3_instruction
+        if note := cond.positive.text.strip():
+            # The Edit field is used as the template's `subject_note`. Load the same
+            # text encoder a second time as a generic CLIP only when a note is given,
+            # so the common path keeps its single-CLIP memory footprint.
+            if te_name is None:
+                raise ValueError("RMBG-3.0 requires a text encoder for the subject note")
+            llm_clip = w.load_clip(te_name, type="stable_diffusion")
+            generated = w.text_generate(
+                llm_clip,
+                _rmbg3_note_format.format(a=note),
+                image,
+                _rmbg3_system_prompt,
+            )
+            instruction = generated
+        prompt, latent = w.text_encode_fibo2(clip.model, image, instruction, vae)
+        return prompt, latent
+    if arch is Arch.sensenova:
+        # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
+        # Source and control images are attached as raw references; the model generates from
+        # an empty pixel latent at the requested resolution.
+        if cond.prompt_enhancer and pe_names is not None:
+            prompt = cond.positive.prepare(w, cond.style_prompt)
+            enhanced = _enhance_sensenova_prompt(w, prompt, image, pe_names)
+            positive = w.clip_text_encode(clip.model, enhanced)
+        else:
+            positive = cond.positive.encode(w, clip, cond.style_prompt)
+        negative = cond.negative.encode(w, clip) if cond.negative else positive
+        refs = [image] if cond.edit_reference and image is not None else []
+        refs += [c.image.load(w) for c in cond.all_control if c.mode.is_ip_adapter]
+        if refs:
+            positive, negative = w.hidream_reference_images(positive, negative, refs[:5])
+        pos, _, neg, _ = w.sensenova_conditioning(clip.model, positive, negative)
+        return ConditioningOutput(pos, neg), None
     ref_images = [image] if cond.edit_reference and image is not None else []
     ref_images += [c.image.load(w) for c in cond.all_control if c.mode.is_ip_adapter]
 
@@ -874,7 +1005,10 @@ def generate(
     model, regions = apply_attention_mask(w, model, cond, clip, extent.initial)
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
     latent = w.empty_latent_image(extent.initial, models.arch, misc.batch_count)
-    prompt, _ = encode_prompt(w, cond, clip, vae, regions, None, checkpoint.tiled_vae)
+    pe_names = _sensenova_pe_names(models) if models.arch is Arch.sensenova else None
+    prompt, _ = encode_prompt(
+        w, cond, clip, vae, regions, None, checkpoint.tiled_vae, pe_names=pe_names
+    )
     model, prompt = apply_control(w, model, prompt, cond.all_control, extent.initial, vae, models)
     sample_params = _sampler_params(sampling, extent.initial)
     out_latent = w.sampler_custom_advanced(model, prompt, latent, models.arch, **sample_params)
@@ -1051,7 +1185,10 @@ def inpaint(
 
     model = apply_ip_adapter(w, model, cond_base.control, models)
     model = apply_regional_ip_adapter(w, model, cond_base.regions, extent.initial, models)
-    prompt, latent = encode_prompt(w, cond_base, clip, vae, regions, in_image, checkpoint.tiled_vae)
+    pe_names = _sensenova_pe_names(models) if models.arch is Arch.sensenova else None
+    prompt, latent = encode_prompt(
+        w, cond_base, clip, vae, regions, in_image, checkpoint.tiled_vae, pe_names=pe_names
+    )
     model, prompt = apply_control(
         w, model, prompt, cond_base.all_control, extent.initial, vae, models
     )
@@ -1068,8 +1205,11 @@ def inpaint(
         )
         inpaint_model = model
     else:
-        latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
-        latent = w.set_latent_noise_mask(latent, inpaint_mask)
+        if models.arch is Arch.sensenova:  # pixel latent ignores the noise mask
+            latent = w.empty_latent_image(extent.initial, models.arch)
+        else:
+            latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
+            latent = w.set_latent_noise_mask(latent, inpaint_mask)
         inpaint_model = model
 
     latent = w.batch_latent(latent, misc.batch_count)
@@ -1153,9 +1293,43 @@ def refine(
     model, regions = apply_attention_mask(w, model, cond, clip, extent.initial)
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
     in_image = w.load_image(image, alpha=models.arch.supports_alpha)
-    in_image = scale_to_initial(extent, w, in_image, models)
-    prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
-    latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
+    if models.arch is not Arch.rmbg3:
+        # RMBG handles its own sizing (TextEncodeFibo2 crops to a trained size), and the
+        # matte is resized back to the source by JoinImageWithAlpha. Resizing here to a
+        # multiple of 16 would stretch non-compliant resolutions, e.g. 1080 -> 1088.
+        in_image = scale_to_initial(extent, w, in_image, models)
+    te_name = models.text_encoder["qwen3vl_4b"] if models.arch is Arch.rmbg3 else None
+    pe_names = _sensenova_pe_names(models) if models.arch is Arch.sensenova else None
+    prompt, latent = encode_prompt(
+        w,
+        cond,
+        clip,
+        vae,
+        regions,
+        in_image,
+        checkpoint.tiled_vae,
+        te_name=te_name,
+        pe_names=pe_names,
+    )
+    if models.arch is Arch.sensenova:  # pixel latent, model ignores encoded source pixels
+        latent = w.empty_latent_image(extent.initial, models.arch)
+    else:
+        latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
+    if models.arch is Arch.rmbg3:
+        # The decoded image is a grayscale alpha matte (white = foreground).
+        # Since ComfyUI 0.46, ImageToMask no longer inverts the channel, and
+        # JoinImageWithAlpha applies alpha = 1 - mask. Emit the background and
+        # the separated foreground (in that order) so the plugin creates one
+        # layer for each. NSFW filter / scaling are skipped, as they would
+        # resample or flatten the matte.
+        sampler_params = _sampler_params(sampling, extent.desired)
+        sampler = w.sampler_custom_advanced(model, prompt, latent, models.arch, **sampler_params)
+        out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
+        mask = w.image_to_mask(out_image)
+        background = w.join_image_with_alpha(in_image, mask)
+        foreground = w.join_image_with_alpha(in_image, w.invert_mask(mask))
+        w.send_image(w.batch_image(background, foreground))
+        return w
     latent_batch = w.batch_latent(latent, misc.batch_count)
     model, prompt = apply_control(w, model, prompt, cond.all_control, extent.desired, vae, models)
     sampler_params = _sampler_params(sampling, extent.desired)
@@ -1187,12 +1361,46 @@ def refine_region(
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
 
     in_image = w.load_image(ensure(images.initial_image), alpha=models.arch.supports_alpha)
-    in_image = scale_to_initial(extent, w, in_image, models)
+    if models.arch is not Arch.rmbg3:
+        in_image = scale_to_initial(extent, w, in_image, models)
+    if models.arch is Arch.rmbg3:
+        # Produce a full-image alpha matte (white = foreground) and apply it to the source,
+        # then crop to the selected region. The selection is only used as a compositing
+        # boundary; the matte itself is computed over the whole image (the model is not
+        # selection-aware). Like refine, emit background + foreground as separate layers.
+        prompt, latent = encode_prompt(
+            w,
+            cond,
+            clip,
+            vae,
+            regions,
+            in_image,
+            checkpoint.tiled_vae,
+            te_name=models.text_encoder["qwen3vl_4b"],
+        )
+        sampler_params = _sampler_params(sampling, extent.initial)
+        sampler = w.sampler_custom_advanced(
+            model, prompt, ensure(latent), models.arch, **sampler_params
+        )
+        out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
+        mask = w.image_to_mask(out_image)
+        out_image = w.batch_image(
+            w.join_image_with_alpha(in_image, mask),
+            w.join_image_with_alpha(in_image, w.invert_mask(mask)),
+        )
+        out_image = scale_to_target(extent, w, out_image, models)
+        if extent.target != inpaint.target_bounds.extent:
+            out_image = w.crop_image(out_image, inpaint.target_bounds)
+        w.send_image(out_image)
+        return w
     in_mask = w.load_mask(ensure(images.hires_mask))
     in_mask = apply_grow_feather(w, in_mask, inpaint)
     initial_mask = scale_to_initial(extent, w, in_mask, models, is_mask=True)
 
-    prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
+    pe_names = _sensenova_pe_names(models) if models.arch is Arch.sensenova else None
+    prompt, latent = encode_prompt(
+        w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae, pe_names=pe_names
+    )
 
     if inpaint.use_inpaint_model and models.control.find(ControlMode.inpaint) is not None:
         cond.control.append(inpaint_control(in_image, initial_mask, models.arch))
@@ -1204,8 +1412,11 @@ def refine_region(
         inpaint_patch = w.load_fooocus_inpaint(**models.fooocus_inpaint)
         inpaint_model = w.apply_fooocus_inpaint(model, inpaint_patch, latent_inpaint)
     else:
-        latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
-        latent = w.set_latent_noise_mask(latent, initial_mask)
+        if models.arch is Arch.sensenova:  # selection is only a compositing boundary
+            latent = w.empty_latent_image(extent.initial, models.arch)
+        else:
+            latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
+            latent = w.set_latent_noise_mask(latent, initial_mask)
         inpaint_model = model
 
     latent = w.batch_latent(latent, misc.batch_count)
@@ -1503,6 +1714,7 @@ _layer_replace = {
     Arch.flux2_9b: "image {}",
     Arch.qwen_e_p: "Picture {}",
     Arch.qwen2: "<image{}>",
+    Arch.sensenova: "image {}",
 }
 _control_instructions = {
     ControlMode.style: "Apply the style from {}.",
@@ -1517,6 +1729,10 @@ _control_instructions = {
 
 
 def build_instructions(cond: ConditioningInput, arch: Arch, inpaint: InpaintMode | None):
+    if arch is Arch.rmbg3:
+        # The fixed matte instruction is applied in encode_prompt; the user prompt is ignored.
+        # Do not prepend inpaint-mode / control instructions, which would corrupt it.
+        return cond.positive
     instructions = ""
 
     if not cond.edit_reference and arch.supports_edit:
@@ -1641,7 +1857,8 @@ def prepare(
     which can be compared and serialized.
     """
     i = WorkflowInput(kind)
-    i.conditioning = cond
+    i.conditioning = copy(cond)
+    i.conditioning.prompt_enhancer = style.prompt_enhancer
     i.sampling = sampling_from_style(style, strength, is_live)
     i.sampling.seed = seed
     i.models = style.get_models(models.checkpoints)
@@ -1655,7 +1872,10 @@ def prepare(
 
     model_set = models.for_arch(arch)
     has_ip_adapter = model_set.ip_adapter.find(ControlMode.reference) is not None
-    i.models.loras += _get_sampling_lora(style, is_live, model_set, models)
+    i.models.loras = unique(
+        i.models.loras + _get_sampling_lora(style, is_live, model_set, models),
+        key=lambda l: l.name,
+    )
     all_control = cond.control + [c for r in cond.regions for c in r.control]
     face_weight = median_or_zero(c.strength for c in all_control if c.mode is ControlMode.face)
     if face_weight > 0:
@@ -1767,6 +1987,9 @@ def create(i: WorkflowInput, models: ClientModels, comfy_mode=ComfyRunMode.serve
     """
     workflow = ComfyWorkflow(models.node_inputs, comfy_mode)
     misc = MiscParams(i.batch_count, i.color_match, i.nsfw_filter)
+
+    if i.models is not None and i.sampling is not None:
+        _fix_qwen21_turbo(i.models, i.sampling)
 
     if i.kind is WorkflowKind.generate:
         return generate(

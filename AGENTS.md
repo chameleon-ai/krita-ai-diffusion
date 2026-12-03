@@ -94,6 +94,22 @@ async def run(auto):
     auto.screenshot("shot.png")
 ```
 
+### Building a release
+
+Bump `__version__` in `ai_diffusion/__init__.py` (and `resources.version` / `comfy_version` in
+`ai_diffusion/backend/resources.py` if the managed server needs an update), then run:
+
+```
+python scripts/package.py build
+```
+
+This runs a precheck (updates translation files and model checksums), then zips the plugin
+into `krita_ai_diffusion-<version>.zip` in the repository root. The package is built from
+the current working tree. `Not found` messages for models missing from `scripts/downloads`
+are harmless — checksums are only refreshed for files present locally. See also
+`python scripts/package.py check` (precheck only) and `python scripts/package.py publish`
+(upload the built zip, requires service credentials).
+
 ### Creating a worktree
 
 1. create a worktree of the `krita-ai-diffusion` repository (this repository)

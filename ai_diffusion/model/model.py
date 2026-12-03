@@ -189,7 +189,8 @@ class DocumentModel(QObject, ObservableProperties):
         self._edit_style_connection = self.edit_style.changed.connect(
             self._handle_edit_style_changed
         )
-        self.edit_mode_changed.connect(self._update_active_style)
+        self._edit_style_active = False
+        self.edit_mode_changed.connect(self._on_edit_mode_changed)
 
         self.jobs.selection_changed.connect(self.update_preview)
         connection.state_changed.connect(self._init_on_connect)
@@ -346,6 +347,13 @@ class DocumentModel(QObject, ObservableProperties):
         loras = input.models.loras if input.models else []
         job_name = prompt_meta.get("prompt_eval", prompt_meta["prompt"])
         job_params = JobParams(bounds, job_name, regions=job_regions)
+        if arch is Arch.rmbg3 and workflow_kind in (
+            WorkflowKind.refine,
+            WorkflowKind.refine_region,
+        ):
+            # RMBG-3.0 outputs the background and the separated foreground as a single batch
+            job_params.is_layered = True
+            job_params.layer_names = ["[Generated] Background", "[Generated] Foreground"]
         job_params.set_style(self.active_style, ensure(input.models).checkpoint)
         job_params.set_control(self.control)
         job_params.inpaint_mode = inpaint_mode
@@ -813,7 +821,11 @@ class DocumentModel(QObject, ObservableProperties):
             if behavior is ApplyBehavior.replace:
                 self.layers.update_layer_image(self.layers.active, image, bounds)
             else:
-                name = f"{prefix}{trim_text(params.name, 200)} ({params.seed})"
+                trimmed_name = trim_text(params.name, 200)
+                if trimmed_name:
+                    name = f"{prefix}{trimmed_name} ({params.seed})"
+                else:
+                    name = f"{prefix}({params.seed})"
                 pos = self.layers.active if behavior is ApplyBehavior.layer_active else None
                 self.layers.create(name, image, bounds, above=pos)
         else:  # apply to regions
@@ -900,8 +912,9 @@ class DocumentModel(QObject, ObservableProperties):
         if job.kind is JobKind.animation and len(job.results) > 1:
             self.apply_animation(job)
         elif job.params.is_layered and len(job.results) > 1:
+            names = job.params.layer_names or [f"[Layer {i + 1}]" for i in range(len(job.results))]
             for i, image in enumerate(job.results):
-                self.apply_result(image, job.params, prefix=f"[Layer {i + 1}] ")
+                self.apply_result(image, job.params, prefix=f"{names[i]} ")
         else:
             self.apply_result(
                 job.results[index],
@@ -996,6 +1009,12 @@ class DocumentModel(QObject, ObservableProperties):
         self.edit_style_changed.emit(self.edit_style)
         self._update_active_style()
 
+    def _on_edit_mode_changed(self):
+        # Entering edit mode reuses the generation style if it can edit, so an
+        # edit style explicitly selected for a previous session no longer applies
+        self._edit_style_active = False
+        self._update_active_style()
+
     def _update_active_style(self):
         self.active_style_changed.emit(self.active_style)
 
@@ -1034,8 +1053,10 @@ class DocumentModel(QObject, ObservableProperties):
 
     @property
     def active_style(self):
-        style_arch = resolve_arch(self.style, self._connection.client_if_connected)
-        if self.edit_mode and not style_arch.supports_edit:
+        if self.edit_mode and (
+            self._edit_style_active
+            or not resolve_arch(self.style, self._connection.client_if_connected).supports_edit
+        ):
             return self.edit_style
         return self.style
 
@@ -1045,11 +1066,14 @@ class DocumentModel(QObject, ObservableProperties):
         if arch.is_edit:
             self.edit_style = style
             self.edit_mode = True
+            self._edit_style_active = True
         elif self.edit_mode and arch.supports_edit:
             self.edit_style = style
+            self._edit_style_active = True
         else:
             self.style = style
             self.edit_mode = False
+            self._edit_style_active = False
         self._update_active_style()
 
     def _track_style_usage(self, style: Style):

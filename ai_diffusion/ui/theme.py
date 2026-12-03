@@ -98,6 +98,10 @@ def checkpoint_icon(arch: Arch, format: FileFormat | None = None, client: Client
         return icon("sd-version-ernie")
     elif arch is Arch.krea2:
         return icon("sd-version-krea2")
+    elif arch is Arch.rmbg3:
+        return icon("sd-version-rmbg3")
+    elif arch is Arch.sensenova:
+        return icon("sd-version-sensenova")
     else:
         log.warning(f"Unresolved SD version {arch}, cannot fetch icon")
         return icon("warning")

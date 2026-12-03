@@ -10,10 +10,10 @@ from typing import Any, NamedTuple
 
 # Version identifier for all the resources defined here. This is used as the server version.
 # It usually follows the plugin version, but not all new plugin versions also require a server update.
-version = "1.54.0"
+version = "1.55.0"
 
 comfy_url = "https://github.com/comfyanonymous/ComfyUI"
-comfy_version = "e9027f2b30f37bb3052714eb08fcf479542f4fc0"
+comfy_version = "a277b5bf213e8a44fa34817b7770b54f86ef4cea"  # v0.46.0, adds Fibo2 (RMBG-3.0) nodes
 
 
 class CustomNode(NamedTuple):
@@ -92,6 +92,8 @@ class Arch(Enum):
     zimage = "Z-Image"
     ernie = "ERNIE Image"
     krea2 = "Krea 2"
+    rmbg3 = "RMBG 3.0"
+    sensenova = "SenseNova U1.6"
 
     auto = "Automatic"
     all = "All"
@@ -138,6 +140,13 @@ class Arch(Enum):
             return Arch.ernie
         if string == "krea2":
             return Arch.krea2
+        # RMBG-3.0 is a Fibo 2.0 fine-tune; the diffusion model reports base_model "fibo2".
+        # Only claim files named rmbg3, other Fibo 2.0 models are not supported (return None).
+        if "rmbg3" in filename:
+            return Arch.rmbg3
+        # SenseNova U1.6 reports an unknown base model, so it is detected by filename.
+        if string in {"sensenova", "sensenova_u15", "sensenova-u1.6"} or "sensenova" in filename:
+            return Arch.sensenova
         return None
 
     @staticmethod
@@ -193,15 +202,15 @@ class Arch(Enum):
 
     @property
     def supports_cfg(self):
-        return self not in [Arch.flux, Arch.flux_k]
+        return self not in [Arch.flux, Arch.flux_k, Arch.rmbg3]
 
     @property
     def supports_alpha(self):
-        return self is Arch.qwen2
+        return self in [Arch.qwen2, Arch.rmbg3]
 
     @property
     def is_edit(self):  # edit models make changes to input images
-        return self in [Arch.flux_k, Arch.qwen_e, Arch.qwen_e_p]
+        return self in [Arch.flux_k, Arch.qwen_e, Arch.qwen_e_p, Arch.rmbg3, Arch.sensenova]
 
     @property
     def supports_edit(self):  # includes text-to-image models that can also edit
@@ -253,6 +262,10 @@ class Arch(Enum):
                 return ["ministral"]
             case Arch.krea2:
                 return ["qwen_3vl_4b"]
+            case Arch.rmbg3:
+                return ["qwen3vl_4b"]
+            case Arch.sensenova:
+                return []  # CLIP is embedded in the full checkpoint
             case _:
                 raise ValueError(f"Unsupported architecture: {self}")
 
@@ -277,6 +290,8 @@ class Arch(Enum):
             Arch.zimage,
             Arch.ernie,
             Arch.krea2,
+            Arch.rmbg3,
+            Arch.sensenova,
         ]
 
 
@@ -420,7 +435,7 @@ class ControlMode(Enum):
 
     def can_substitute_instruction(self, arch: Arch):
         """True if this control mode is covered by instruction-following edit models."""
-        if arch.is_flux2 or arch is Arch.qwen2:
+        if arch.is_flux2 or arch is Arch.qwen2 or arch is Arch.sensenova:
             return self in [
                 ControlMode.style,
                 ControlMode.composition,
@@ -801,6 +816,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.lora, Arch.flux, "turbo"): ["flux.1-turbo"],
     resource_id(ResourceKind.lora, Arch.flux_k, "turbo"): ["flux.1-turbo"],
     resource_id(ResourceKind.lora, Arch.anima, "turbo"): ["anima-turbo-lora"],
+    resource_id(ResourceKind.lora, Arch.sensenova, "turbo"): ["sensenova_u1.6_8b_mot_8step_lora"],
     resource_id(ResourceKind.lora, Arch.sd15, ControlMode.face): ["ip-adapter-faceid-plusv2_sd15_lora", "ip-adapter-faceid-plus_sd15_lora"],
     resource_id(ResourceKind.lora, Arch.sdxl, ControlMode.face): ["ip-adapter-faceid-plusv2_sdxl_lora", "ip-adapter-faceid_sdxl_lora"],
     resource_id(ResourceKind.lora, Arch.flux, ControlMode.depth): ["flux1-depth"],
@@ -825,6 +841,16 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.text_encoder, Arch.all, "ministral"): ["ministral-3-3b", "ministral"],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_3vl_4b"): ["qwen3vl_4b", "qwen_3vl_4b", "qwen3-vl-4b"],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_3vl_8b"): ["qwen3vl_8b", "qwen_3vl_8b", "qwen3-vl-8b"],
+    # RMBG-3.0 (Fibo 2.0) uses a Qwen3-VL-4B text encoder, distinct from krea2's (different file/quantization).
+    # Discovered under Arch.all like the other text encoders.
+    resource_id(ResourceKind.text_encoder, Arch.all, "qwen3vl_4b"): ["qwen3vl_4b_int8_convrot", "rmbg3*qwen3vl"],
+    # SenseNova prompt enhancer: separate Qwen3.5-9B VLM for rewriting instructions.
+    resource_id(ResourceKind.text_encoder, Arch.all, "sensenova_pe_i2i"): [
+        "qwen3.5_9b_qwen_image_2.1_pe_i2i"
+    ],
+    resource_id(ResourceKind.text_encoder, Arch.all, "sensenova_pe_t2i"): [
+        "qwen3.5_9b_qwen_image_2.1_pe_t2i"
+    ],
     resource_id(ResourceKind.vae, Arch.sd15, "default"): ["vae-ft-mse-840000-ema"],
     resource_id(ResourceKind.vae, Arch.sdxl, "default"): ["sdxl_vae"],
     resource_id(ResourceKind.vae, Arch.illu, "default"): ["sdxl_vae"],
@@ -843,6 +869,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.vae, Arch.zimage, "default"): ["z-image", "flux-", "flux_", "flux/", "flux1", "ae.s"],
     resource_id(ResourceKind.vae, Arch.ernie, "default"): ["flux2"],
     resource_id(ResourceKind.vae, Arch.krea2, "default"): ["qwen_image"],
+    resource_id(ResourceKind.vae, Arch.rmbg3, "default"): ["flux2-vae"],
 }
 # fmt: on
 
@@ -882,6 +909,8 @@ required_resource_ids = {
     ResourceId(ResourceKind.vae, Arch.ernie, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.krea2, "qwen_3vl_4b"),
     ResourceId(ResourceKind.vae, Arch.krea2, "default"),
+    ResourceId(ResourceKind.text_encoder, Arch.rmbg3, "qwen3vl_4b"),
+    ResourceId(ResourceKind.vae, Arch.rmbg3, "default"),
 }
 
 recommended_resource_ids = [
