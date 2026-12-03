@@ -10,10 +10,10 @@ from typing import Any, NamedTuple
 
 # Version identifier for all the resources defined here. This is used as the server version.
 # It usually follows the plugin version, but not all new plugin versions also require a server update.
-version = "1.55.0"
+version = "2.0.0"
 
 comfy_url = "https://github.com/comfyanonymous/ComfyUI"
-comfy_version = "a277b5bf213e8a44fa34817b7770b54f86ef4cea"  # v0.46.0, adds Fibo2 (RMBG-3.0) nodes
+comfy_version = "9e7bef501473f86a55fa6a2a6b8eb651e0f1ceac"
 
 
 class CustomNode(NamedTuple):
@@ -43,14 +43,14 @@ required_custom_nodes = [
         "External Tooling Nodes",
         "comfyui-tooling-nodes",
         "https://github.com/Acly/comfyui-tooling-nodes",
-        "b3ae4aa2d98f6ac4284ddbe261e3559c94bd652b",
+        "4d5ee9add6f7775085d868f079a9cdfdcf1382c2",
         ["ETN_LoadImageCache", "ETN_SaveImageCache", "ETN_Translate"],
     ),
     CustomNode(
         "Inpaint Nodes",
         "comfyui-inpaint-nodes",
         "https://github.com/Acly/comfyui-inpaint-nodes",
-        "bd6d8fd5104d539187dfb172d07352215c09fcaa",
+        "5b7681746fe19e563113d27366ba85236bc1ba5b",
         [
             "INPAINT_LoadFooocusInpaint",
             "INPAINT_ShrinkMask",
@@ -94,6 +94,7 @@ class Arch(Enum):
     krea2 = "Krea 2"
     rmbg3 = "RMBG 3.0"
     sensenova = "SenseNova U1.6"
+    moss = "Moss"
 
     auto = "Automatic"
     all = "All"
@@ -147,6 +148,8 @@ class Arch(Enum):
         # SenseNova U1.6 reports an unknown base model, so it is detected by filename.
         if string in {"sensenova", "sensenova_u15", "sensenova-u1.6"} or "sensenova" in filename:
             return Arch.sensenova
+        if string == "moss-image":
+            return Arch.moss
         return None
 
     @staticmethod
@@ -266,6 +269,8 @@ class Arch(Enum):
                 return ["qwen3vl_4b"]
             case Arch.sensenova:
                 return []  # CLIP is embedded in the full checkpoint
+            case Arch.moss:
+                return ["qwen_35_9b"]
             case _:
                 raise ValueError(f"Unsupported architecture: {self}")
 
@@ -292,6 +297,7 @@ class Arch(Enum):
             Arch.krea2,
             Arch.rmbg3,
             Arch.sensenova,
+            Arch.moss,
         ]
 
 
@@ -312,16 +318,15 @@ class ResourceKind(Enum):
 
 
 class UpscalerName(Enum):
-    default = "4x_NMKD-Superscale-SP_178000_G.pth"
+    default = "default"
     quality = "HAT_SRx4_ImageNet-pretrain.pth"
     sharp = "Real_HAT_GAN_sharper.pth"
-    fast_2x = "OmniSR_X2_DIV2K.safetensors"
-    fast_3x = "OmniSR_X3_DIV2K.safetensors"
-    fast_4x = "OmniSR_X4_DIV2K.safetensors"
+    fast_2x = "2x_DF2K_Redux_RealPLKSRLayerNorm_450k_fp16.safetensors"
+    fast_4x = "4x_DF2K_Redux_RealPLKSRLayerNorm_50k_fp16.safetensors"
 
     @staticmethod
-    def fast_x(x: int):
-        return UpscalerName.__members__[f"fast_{x}x"]
+    def fast_x(x: float):
+        return UpscalerName.fast_2x if x <= 2 else UpscalerName.fast_4x
 
 
 class ControlMode(Enum):
@@ -824,10 +829,9 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.lora, Arch.flux2_4b, ControlMode.inpaint): ["flux-2-klein-4B-outpaint-lora", "4b-outpaint-lora", "LyNiaZ53Tudg0J6sT8Xbx"],
     resource_id(ResourceKind.model_patch, Arch.zimage, ControlMode.universal): ["z-image-turbo-fun-controlnet-union-2.1", "z-image-turbo-fun-controlnet-union"],
     resource_id(ResourceKind.model_patch, Arch.zimage, ControlMode.blur): ["z-image-turbo-fun-controlnet-tile-2.1", "z-image-turbo-fun-controlnet-tile"],
-    resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.default): [UpscalerName.default.value],
-    resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.fast_2x): [UpscalerName.fast_2x.value],
-    resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.fast_3x): [UpscalerName.fast_3x.value],
-    resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.fast_4x): [UpscalerName.fast_4x.value],
+    resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.default): [UpscalerName.fast_2x.value, "4x_NMKD-Superscale-SP_178000_G.pth"],
+    resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.fast_2x): [UpscalerName.fast_2x.value, "OmniSR_X2_DIV2K.safetensors"],
+    resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.fast_4x): [UpscalerName.fast_4x.value, "OmniSR_X4_DIV2K.safetensors"],
     resource_id(ResourceKind.inpaint, Arch.sdxl, "fooocus_head"): ["fooocus_inpaint_head.pth"],
     resource_id(ResourceKind.inpaint, Arch.sdxl, "fooocus_patch"): ["inpaint_v26.fooocus"],
     resource_id(ResourceKind.inpaint, Arch.all, "default"): ["MAT_Places512_G_fp16", "Places_512_FullData_G", "big-lama.pt"],
@@ -851,6 +855,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.text_encoder, Arch.all, "sensenova_pe_t2i"): [
         "qwen3.5_9b_qwen_image_2.1_pe_t2i"
     ],
+    resource_id(ResourceKind.text_encoder, Arch.all, "qwen_35_9b"): ["qwen35_9b", "qwen3.5_9b", "qwen3.5-9b", "qwen35-9b"],
     resource_id(ResourceKind.vae, Arch.sd15, "default"): ["vae-ft-mse-840000-ema"],
     resource_id(ResourceKind.vae, Arch.sdxl, "default"): ["sdxl_vae"],
     resource_id(ResourceKind.vae, Arch.illu, "default"): ["sdxl_vae"],
@@ -870,6 +875,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.vae, Arch.ernie, "default"): ["flux2"],
     resource_id(ResourceKind.vae, Arch.krea2, "default"): ["qwen_image"],
     resource_id(ResourceKind.vae, Arch.rmbg3, "default"): ["flux2-vae"],
+    resource_id(ResourceKind.vae, Arch.moss, "default"): ["flux2"],
 }
 # fmt: on
 
@@ -911,6 +917,8 @@ required_resource_ids = {
     ResourceId(ResourceKind.vae, Arch.krea2, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.rmbg3, "qwen3vl_4b"),
     ResourceId(ResourceKind.vae, Arch.rmbg3, "default"),
+    ResourceId(ResourceKind.text_encoder, Arch.moss, "qwen_35_9b"),
+    ResourceId(ResourceKind.vae, Arch.moss, "default"),
 }
 
 recommended_resource_ids = [

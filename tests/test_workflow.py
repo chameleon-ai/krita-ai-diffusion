@@ -1,6 +1,4 @@
-import itertools
 import json
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,158 +34,17 @@ from ai_diffusion.settings import PerformanceSettings
 from ai_diffusion.style import Arch, Style
 from ai_diffusion.util import ensure
 
-from . import config
-from .config import default_checkpoint, image_dir, reference_dir, result_dir, root_dir, test_dir
-from .conftest import CloudService
-
-service_available = (root_dir / "service" / "web" / ".env.local").exists()
-client_params = ["local", "cloud"] if service_available else ["local"]
-files = FileLibrary(FileCollection(), FileCollection())
-
-
-async def connect_local():
-    client = ComfyClient(ComfyClient.default_url)
-    await client.connect()
-    async for _ in client.discover_models(refresh=False):
-        pass
-    return client
-
-
-async def connect_cloud(service: CloudService):
-    user = await service.create_user("workflow-tester")
-    client = CloudClient(service.url, user["token"])
-    await client.connect()
-    async for _ in client.discover_models(refresh=False):
-        pass
-    return client
-
-
-@pytest.fixture(params=client_params)
-def client(pytestconfig, request, qtapp, cloud_service: CloudService):
-    if pytestconfig.getoption("--ci"):
-        pytest.skip("Diffusion is disabled on CI")
-
-    if request.param == "local":
-        client = qtapp.run(connect_local())
-    else:
-        if not cloud_service.enabled:
-            pytest.skip("Cloud service not running")
-        client = qtapp.run(connect_cloud(cloud_service))
-    files.loras.update([File.remote(m) for m in client.models.loras], FileSource.remote)
-
-    yield client
-
-    qtapp.run(client.disconnect())
-
-
-@pytest.fixture()
-def local_client(pytestconfig, qtapp):
-    if pytestconfig.getoption("--ci"):
-        pytest.skip("Diffusion is disabled on CI")
-
-    yield qtapp.run(connect_local())
-
-
-default_seed = 1234
-default_perf = PerformanceSettings(batch_size=1)
-
-
-def default_style(client: Client, arch=Arch.sd15):
-    version_checkpoints = [
-        name for name, cp in client.models.checkpoints.items() if cp.arch is arch
-    ]
-    checkpoint = default_checkpoint[arch]
-
-    style = Style(Path("default.json"))
-    style.checkpoints = [checkpoint] + version_checkpoints
-    if not arch.is_sdxl_like:
-        style.style_prompt = ""
-    if arch.is_flux_like:
-        style.sampler = "Flux - Euler simple"
-        style.cfg_scale = 3.5
-    if arch is Arch.zimage:
-        style.sampler = "Flux - Euler simple"
-        style.cfg_scale = 1.0
-        style.sampler_steps = 8
-    if arch.is_flux2:
-        style.sampler = "Flux 2 - Euler"
-        style.cfg_scale = 1.0
-        style.sampler_steps = 5
-    if arch is Arch.anima:
-        style.sampler = "Flux - Euler simple"
-        style.cfg_scale = 3.5
-        style.sampler_steps = 20
-    if arch is Arch.qwen2:
-        style.sampler = "Qwen Image 2.1 Turbo - Euler"
-        style.cfg_scale = 1.0
-        style.sampler_steps = 8
-    return style
-
-
-def create(kind: WorkflowKind, client: Client, **kwargs):
-    kwargs.setdefault("cond", ConditioningInput(""))
-    kwargs.setdefault("style", default_style(client))
-    kwargs.setdefault("seed", default_seed)
-    kwargs.setdefault("perf", default_perf)
-    kwargs.setdefault("files", files)
-
-    prompt = workflow.prepare_prompts(
-        kwargs["cond"], kwargs["style"], kwargs["seed"], Arch.sd15, kwargs["files"]
-    )
-    kwargs["cond"] = prompt.conditioning
-    return workflow.prepare(kind, models=client.models, loras=prompt.loras, **kwargs)
-
-
-counter = 0
-
-
-async def receive_images(client: Client, work: WorkflowInput):
-    global counter
-
-    counter += 1
-
-    job_id = None
-    messages = client.listen()
-    async for msg in messages:
-        if not job_id:
-            job_id = await client.enqueue(work)
-        if msg.event is ClientEvent.finished and msg.job_id == job_id:
-            assert msg.images is not None
-            return msg.images
-        if msg.event is ClientEvent.error and msg.job_id == job_id:
-            raise RuntimeError(msg.error)
-    assert False, "Connection closed without receiving images"
-
-
-def run_and_save(
-    qtapp,
-    client: Client,
-    work: WorkflowInput,
-    filename: str,
-    composition_image: Image | None = None,
-    composition_mask: Mask | None = None,
-    output_dir: Path = result_dir,
-):
-    dump_workflow(work, filename, client)
-
-    async def runner():
-        return await receive_images(client, work)
-
-    results: ImageCollection = qtapp.run(runner())
-    assert len(results) == 1
-    client_name = "local" if isinstance(client, ComfyClient) else "cloud"
-    if composition_image and composition_mask:
-        composition_image.draw_image(results[0], composition_mask.bounds.offset)
-        composition_image.save(output_dir / f"{filename}_{client_name}.png")
-    else:
-        results[0].save(output_dir / f"{filename}_{client_name}.png")
-    return results[0]
-
-
-def dump_workflow(work: WorkflowInput, filename: str, client: Client):
-    flow = workflow.create(work, client.models)
-    flow.embed_images().dump((result_dir / "workflows" / filename).with_suffix(".json"))
-
+from .config import image_dir, reference_dir, result_dir, test_dir
+from .workflow_common import client as client  # noqa: PLC0414
+from .workflow_common import (
+    create,
+    default_perf,
+    default_style,
+    dump_workflow,
+    receive_images,
+    run_and_save,
+)
+from .workflow_common import local_client as local_client  # noqa: PLC0414
 
 _default_conditioning = ConditioningInput("")
 
@@ -1742,114 +1599,6 @@ def test_custom_workflow(qtapp, local_client: Client):
     assert job.images is not None
     job.images.initial_image = Image.create(Extent(512, 512))
     run_and_save(qtapp, local_client, job, "test_custom_workflow")
-
-
-inpaint_benchmark: dict[str, tuple[InpaintMode, str, Bounds | None]] = {
-    "tori": (InpaintMode.fill, "photo of tori, japanese garden", None),
-    "bruges": (InpaintMode.fill, "photo of a canal in bruges, belgium", None),
-    "apple-tree": (
-        InpaintMode.expand,
-        "children's illustration showing kids next to an apple tree with a ladder",
-        Bounds(0, 416, 1024, 1024 - 416),
-    ),
-    "girl-cornfield": (
-        InpaintMode.expand,
-        "anime artwork showing a girl standing in a wheat field under a blue sky",
-        Bounds(0, 0, 1200 - 400, 1272),
-    ),
-    "street": (InpaintMode.remove_object, "photo of a street in tokyo", None),
-    "nature": (
-        InpaintMode.add_object,
-        "photo of a stony river bed surrounded by trees. on the right side there is a black bear",
-        Bounds(420, 200, 604, 718),
-    ),
-    "park": (
-        InpaintMode.add_object,
-        "photo of a lady sitting on a bench in a park",
-        Bounds(310, 370, 940, 1110),
-    ),
-    "superman": (
-        InpaintMode.expand,
-        "superman giving a speech at a congress hall filled with people",
-        None,
-    ),
-    "woman-travel": (
-        InpaintMode.fill,
-        "photo of a woman in a trenchcoat at a brisk walk. she is pulling a trolley suitcase. it is spring, she is walking alongside a brick wall trimmed by a victorian style fence. tree branches can be seen reaching over the wall, with early blossom buds. the woman is seen in profile, she has long hair. her clothes are fashionable and she is wearing sunglasses.",
-        Bounds(275, 400, 1024 - 275, 1280 - 400),
-    ),
-    "bistro-table": (InpaintMode.remove_object, "photo of an empty bistro table", None),
-}
-
-
-def run_inpaint_benchmark(
-    qtapp, client, sdver: Arch, prompt_mode: str, scenario: str, seed: int, out_dir: Path
-):
-    mode, prompt, bounds = inpaint_benchmark[scenario]
-    image = Image.load(image_dir / "inpaint" / f"{scenario}-image.webp")
-    mask = Mask.load(image_dir / "inpaint" / f"{scenario}-mask.webp")
-    if bounds:
-        mask = Mask.crop(mask, bounds)
-    cond = ConditioningInput(prompt if prompt_mode == "prompt" else "")
-    style = default_style(client, sdver)
-    cond, _, md = workflow.prepare_prompts(cond, style, 1, sdver, mode)
-    params = detect_inpaint(mode, mask.bounds, sdver, cond, 1.0)
-    params.blend = 30
-    params.feather = min(81, max(33, int(0.1 * mask.bounds.extent.diagonal)))
-    params.grow = 4 + params.feather // 2
-    job = create(
-        WorkflowKind.inpaint,
-        client,
-        style=style,
-        canvas=image,
-        mask=mask,
-        cond=cond,
-        inpaint=params,
-        seed=seed,
-    )
-    result_name = f"benchmark_inpaint_{scenario}_{sdver.name}_{prompt_mode}_{seed}"
-    run_and_save(qtapp, client, job, result_name, image, mask, output_dir=out_dir)
-    return result_name, md
-
-
-def test_inpaint_benchmark(pytestconfig, qtapp, client):
-    if not pytestconfig.getoption("--benchmark"):
-        pytest.skip("Only runs with --benchmark")
-    if isinstance(client, CloudClient):
-        pytest.skip("Inpaint benchmark runs local")
-    print()
-
-    output_dir = config.benchmark_dir / datetime.now(UTC).strftime("%Y%m%d-%H%M")
-    output_dir.mkdir(parents=True, exist_ok=True)
-    seeds = [4213, 897281]
-    prompt_modes = ["prompt", "noprompt"]
-    scenarios = inpaint_benchmark.keys()
-    sdvers = [Arch.sdxl, Arch.zimage, Arch.flux2_4b]
-    runs = itertools.product(sdvers, scenarios, prompt_modes, seeds)
-    meta = {}
-
-    for sdver, scenario, prompt_mode, seed in runs:
-        mode, prompt, bounds = inpaint_benchmark[scenario]
-        prompt_required = mode in [InpaintMode.add_object, InpaintMode.replace_background]
-        if prompt_required and prompt_mode == "noprompt":
-            continue
-
-        print("-", scenario, "|", sdver.name, "|", prompt_mode, "|", seed)
-        result_name, md = run_inpaint_benchmark(
-            qtapp, client, sdver, prompt_mode, scenario, seed, output_dir
-        )
-        meta[result_name] = {
-            "arch": sdver.name,
-            "user_prompt": prompt if prompt_mode == "prompt" else "",
-            "full_prompt": md["prompt_final"],
-            "scenario": scenario,
-            "image": f"{scenario}-image.webp",
-            "mask": f"{scenario}-mask.webp",
-            "seed": seed,
-            "mode": mode.name,
-            "bounds": [bounds.x, bounds.y, bounds.width, bounds.height] if bounds else None,
-        }
-    (output_dir / "meta.json").write_text(json.dumps(meta, indent=4))
 
 
 # def test_reproduce(qtapp, client: Client):
