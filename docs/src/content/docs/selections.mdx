@@ -81,6 +81,13 @@ replaced. This mode requires you to use text to describe the new background.
 
 _Note:_ inpaint models aren't trained for this particular use case, complex interactions between foreground/background require some luck.
 
+### Remove Background
+
+The <PluginIcon name="inpaint-remove_background" text="Remove Background" /> mode (available with
+[Qwen Image 2.1](/edit-models#qwen-image-21--remove-background) styles) separates the subject from the
+background and places it as two layers. A selection constrains where the layers are placed; the
+matte itself is computed over the whole image.
+
 ## Custom Generation
 
 If none of the modes quite fit, there is also the option to configure generation parameters manually.

@@ -415,6 +415,146 @@ def test_rmbg3_keeps_source_resolution():
     assert not any(n["class_type"] == "ImageScale" for n in w.root.values())
 
 
+def qwen21_remove_background_models():
+    models = ClientModels()
+    models.checkpoints = {
+        "qwen_image_2.1_turbo_int8_convrot.safetensors": CheckpointInfo(
+            "qwen_image_2.1_turbo_int8_convrot.safetensors", Arch.qwen2, FileFormat.diffusion
+        )
+    }
+    models.resources["text_encoder-qwen_3vl_8b-qwen2"] = "qwen3vl_8b_int8_convrot.safetensors"
+    models.resources["vae-default-qwen2"] = "qwen_image_2.1_vae_bf16.safetensors"
+    return models
+
+
+def test_qwen21_remove_background_workflow():
+    w = ComfyWorkflow()
+    models = qwen21_remove_background_models()
+
+    image = Image.create(Extent(512, 512))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("qwen_image_2.1_turbo_int8_convrot.safetensors", Arch.qwen2)
+    sampling = SamplingInput("euler", "qwen21_turbo", 1.0, 8, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("", remove_background=True), sampling)
+    # A non-zero NSFW sensitivity would be applied on the normal refine path;
+    # it must not resample the matte.
+    misc = workflow.MiscParams(1, 0.0, 0.5)
+
+    workflow.refine(w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.qwen2))
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "TextEncodeQwenImage21",
+        "VAEEncode",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+        "ImageToMask",
+        "InvertMask",
+        "JoinImageWithAlpha",
+        "ImageBatch",
+        "ETN_SaveImageCache",
+        "BasicGuider",  # cfg == 1.0 -> no CFGGuider
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    # The fixed instruction bypasses the prompt enhancer, and the NSFW filter
+    # only handles 3-channel images, so it must be skipped on this path.
+    assert "ETN_NSFWFilter" not in types
+    assert "TextGenerateV2" not in types
+    assert "CFGGuider" not in types
+
+    unet = next(n for n in nodes.values() if n["class_type"] == "UNETLoader")
+    assert unet["inputs"]["unet_name"] == "qwen_image_2.1_turbo_int8_convrot.safetensors"
+    clip = next(n for n in nodes.values() if n["class_type"] == "CLIPLoader")
+    assert clip["inputs"]["type"] == "qwen_image"
+    assert clip["inputs"]["clip_name"] == "qwen3vl_8b_int8_convrot.safetensors"
+    vae = next(n for n in nodes.values() if n["class_type"] == "VAELoader")
+    assert vae["inputs"]["vae_name"] == "qwen_image_2.1_vae_bf16.safetensors"
+
+    encode = next(n for n in nodes.values() if n["class_type"] == "TextEncodeQwenImage21")
+    assert encode["inputs"]["prompt"] == workflow._qwen21_remove_background_prompt
+    assert "images.image_1" in encode["inputs"]
+    assert len([n for n in nodes.values() if n["class_type"] == "CLIPLoader"]) == 1
+
+    # The final output must be a batch of two RGBA images (not a scaled/re-masked image):
+    # the background first, then the separated foreground. The alpha channel of the
+    # decoded RGBA image is the matte, and JoinImageWithAlpha applies alpha = 1 - mask,
+    # so the foreground cutout requires the inverted mask.
+    save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
+    batch_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageBatch")
+    assert save["inputs"]["images"] == [batch_id, 0]
+
+    mask_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageToMask")
+    assert nodes[mask_id]["inputs"]["channel"] == "alpha"
+    invert_id = next(k for k, n in nodes.items() if n["class_type"] == "InvertMask")
+    assert nodes[invert_id]["inputs"]["mask"] == [mask_id, 0]
+    joins = {
+        tuple(n["inputs"]["alpha"]): k
+        for k, n in nodes.items()
+        if n["class_type"] == "JoinImageWithAlpha"
+    }
+    assert set(joins) == {(mask_id, 0), (invert_id, 0)}
+    assert nodes[batch_id]["inputs"]["image1"] == [joins[(mask_id, 0)], 0]  # background
+    assert nodes[batch_id]["inputs"]["image2"] == [joins[(invert_id, 0)], 0]  # foreground
+
+
+def test_qwen21_remove_background_region_workflow():
+    w = ComfyWorkflow()
+    models = qwen21_remove_background_models()
+
+    image = Image.create(Extent(512, 512))
+    images = ImageInput.from_extent(image.extent)
+    images.initial_image = image
+    bounds = Bounds(64, 64, 256, 256)
+    images.hires_mask = Mask.rectangle(bounds, Bounds(0, 0, *image.extent)).to_image()
+    checkpoint = CheckpointInput("qwen_image_2.1_turbo_int8_convrot.safetensors", Arch.qwen2)
+    sampling = SamplingInput("euler", "qwen21_turbo", 1.0, 8, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("", remove_background=True), sampling)
+    inpaint = InpaintParams(InpaintMode.remove_background, bounds)
+    misc = workflow.MiscParams(1, 0.0, 0.5)
+
+    workflow.refine_region(
+        w, images, checkpoint, cond, sampling, inpaint, misc, models.for_arch(Arch.qwen2)
+    )
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "TextEncodeQwenImage21",
+        "VAEEncode",
+        "VAEDecode",
+        "ImageToMask",
+        "InvertMask",
+        "JoinImageWithAlpha",
+        "ImageBatch",
+        "ImageCrop",
+        "ETN_SaveImageCache",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    # Like refine, the NSFW filter is skipped and the user prompt is ignored
+    assert "ETN_NSFWFilter" not in types
+    assert "TextGenerateV2" not in types
+
+    encode = next(n for n in nodes.values() if n["class_type"] == "TextEncodeQwenImage21")
+    assert encode["inputs"]["prompt"] == workflow._qwen21_remove_background_prompt
+
+    # The selection is only a compositing boundary: the edit is computed over the
+    # whole image, then the batch is cropped to the selected region.
+    batch_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageBatch")
+    crop_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageCrop")
+    crop = nodes[crop_id]
+    assert crop["inputs"]["image"] == [batch_id, 0]
+    assert crop["inputs"]["x"] == bounds.x
+    assert crop["inputs"]["y"] == bounds.y
+    assert crop["inputs"]["width"] == bounds.width
+    assert crop["inputs"]["height"] == bounds.height
+    save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
+    assert save["inputs"]["images"] == [crop_id, 0]
+
+
 def test_sensenova_edit_workflow():
     w = ComfyWorkflow()
     models = ClientModels()
@@ -834,6 +974,22 @@ def test_prepare_prompt_inpaint(arch):
             expected_prompt = "inpaint prompt"
     assert result.conditioning.positive == expected_prompt
     assert result.conditioning.edit_reference == arch.supports_edit
+
+
+def test_prepare_prompt_qwen21_remove_background():
+    # The fixed edit instruction is injected in encode_prompt, so no generic
+    # inpaint-mode prefix may be prepended to the (ignored) user prompt.
+    files = FileLibrary(FileCollection(), FileCollection())
+    style = Style(Path("default.json"))
+    style.checkpoints = []
+    cond = ConditioningInput("inpaint prompt")
+
+    result = workflow.prepare_prompts(
+        cond, style, 1, Arch.qwen2, InpaintMode.remove_background, files=files
+    )
+    assert result.conditioning is not None
+    assert result.conditioning.positive == "inpaint prompt"
+    assert result.conditioning.edit_reference is False
 
 
 @pytest.mark.parametrize("extent", [Extent(256, 256), Extent(800, 800), Extent(512, 1024)])

@@ -305,6 +305,14 @@ class DocumentModel(QObject, ObservableProperties):
 
         seed = self.seed if self.fixed_seed else workflow.generate_seed()
         conditioning.edit_reference = self.is_editing
+        if (
+            self.inpaint.mode is InpaintMode.remove_background
+            and self.is_editing
+            and arch is Arch.qwen2
+        ):
+            # The fixed edit instruction replaces the user prompt and requires the full schedule
+            strength = 1.0
+            conditioning.remove_background = True
         original_conditioning = conditioning
         inpaint_instruction = inpaint_mode if is_one(strength) else None
         conditioning, loras, prompt_meta = workflow.prepare_prompts(
@@ -345,13 +353,18 @@ class DocumentModel(QObject, ObservableProperties):
             inpaint=inpaint,
         )
         loras = input.models.loras if input.models else []
-        job_name = prompt_meta.get("prompt_eval", prompt_meta["prompt"])
+        if conditioning.remove_background:
+            # The user prompt is ignored in this mode (often empty), so name the job
+            # after the operation for the history list.
+            job_name = _("Remove Background")
+        else:
+            job_name = prompt_meta.get("prompt_eval", prompt_meta["prompt"])
         job_params = JobParams(bounds, job_name, regions=job_regions)
-        if arch is Arch.rmbg3 and workflow_kind in (
+        if (arch is Arch.rmbg3 or conditioning.remove_background) and workflow_kind in (
             WorkflowKind.refine,
             WorkflowKind.refine_region,
         ):
-            # RMBG-3.0 outputs the background and the separated foreground as a single batch
+            # The workflow outputs the background and the separated foreground as a single batch
             job_params.is_layered = True
             job_params.layer_names = ["[Generated] Background", "[Generated] Foreground"]
         job_params.set_style(self.active_style, ensure(input.models).checkpoint)

@@ -112,6 +112,7 @@ class ConditioningInput:
     language: str = ""
     edit_reference: bool = False  # use input image as conditioning reference
     prompt_enhancer: bool = False  # rewrite the prompt with a vision LLM before encoding
+    remove_background: bool = False  # fixed edit instruction that outputs a transparent RGBA image
 
 
 class InpaintMode(Enum):
@@ -121,6 +122,8 @@ class InpaintMode(Enum):
     add_object = 3
     remove_object = 4
     replace_background = 5
+    # Note: value 6 was InpaintMode.custom, removed in v2.0; don't reuse it.
+    remove_background = 7
 
 
 class InpaintContext(Enum):

@@ -99,9 +99,12 @@ async def test_generate_button_label(workflows_dir: Path):
             "Add Content",
             "Remove Content",
             "Replace Background",
+            "Remove Background",
             "Edit",
         ]
-        assert all(not action.isEnabled() for action in mode_actions[1:-1])
+        # "Remove Background" is only available with Qwen Image 2.1 styles
+        assert all(not action.isEnabled() for action in mode_actions[1:-2])
+        assert not mode_actions[-2].isEnabled()
 
         # -- 2. create a selection → "Fill" --
         w, h = krita_doc.width() // 2, krita_doc.height() // 2
@@ -120,7 +123,8 @@ async def test_generate_button_label(workflows_dir: Path):
         assert widget.generate_button.operation == "Fill"
         assert widget.mode_button.text() == "Fill"
         assert widget.mode_button.size() == mode_button_size
-        assert all(action.isEnabled() for action in mode_actions[1:-1])
+        assert all(action.isEnabled() for action in mode_actions[1:-2])
+        assert not mode_actions[-2].isEnabled()
 
         widget.change_inpaint_mode(InpaintMode.add_object, False)
         assert widget.generate_button.operation == "Add Content"
@@ -140,7 +144,8 @@ async def test_generate_button_label(workflows_dir: Path):
         assert widget.generate_button.operation == "Refine"
         assert widget.mode_button.text() == "Generate"
         assert widget.mode_button.size() == mode_button_size
-        assert all(not action.isEnabled() for action in mode_actions[1:-1])
+        assert all(not action.isEnabled() for action in mode_actions[1:-2])
+        assert not mode_actions[-2].isEnabled()
         minimum_height = widget.minimumSizeHint().height()
         control = model.control.emplace()
         assert widget.minimumSizeHint().height() == minimum_height

@@ -51,6 +51,7 @@ Both model types support selections to constrain the area of effect.
 The Krita Plugin currently supports the following edit model architectures:
 * Flux Kontext
 * Flux 2 Klein _(experimental)_
+* Qwen Image 2.1 _(experimental)_
 * Qwen Image Edit _(experimental)_
 * RMBG 3.0 _(background removal, experimental)_
 
@@ -141,6 +142,40 @@ resolution (around 1MP) and then resized back to your image, so it works best wi
 a clearly defined subject. A selection constrains where the layers are placed, but
 the matte itself is always computed over the full image.
 </Aside>
+
+### Qwen Image 2.1 — Remove Background
+
+Unlike RMBG 3.0, which is a dedicated matting model, **Qwen Image 2.1** is a
+general image-edit model that can also separate the subject from the background.
+The plugin offers this as a dedicated mode: open the dropdown menu next to the
+<PluginIcon name="generate" text="Generate" /> button and select
+<PluginIcon name="inpaint-remove_background" text="Remove Background" />.
+
+The mode uses the same checkpoint, text encoder and VAE as a regular
+_Qwen Image 2.1 Turbo_ edit — no additional model files are required — and runs
+a fixed edit instruction ("Remove the background, and output a PNG image"), so
+the text prompt is ignored. The model's 4-channel VAE decodes the result as an
+RGBA image where the subject is opaque and the background transparent, and the
+plugin applies that to your original image. As with RMBG 3.0, applying the
+result places **two layers** on the canvas: a _Background_ layer with the
+subject cut out, and a _Foreground_ layer containing only the separated subject.
+Since the original pixels are kept, you can still adjust both layers afterwards.
+
+A few things to keep in mind:
+
+* **The strength is fixed at 100%.** The mode requires the model's full
+  denoising schedule, so the strength slider is set to 100% when you select it.
+* **Works with or without a selection.** Without a selection the whole visible
+  image is processed. With a selection the edit is still computed over the whole
+  image, but the two layers are placed within the selection bounds.
+* **Requires the Qwen Image 2.1 models** (a checkpoint plus the `qwen3vl_8b`
+  text encoder and the `qwen_image_2.1_vae`), which are large. Like RMBG 3.0,
+  they are intended for local servers only — see the [ComfyUI Setup](/comfyui-setup)
+  guide. The mode is only available while a Qwen Image 2.1 style is active.
+* **The same style still does regular edits.** Qwen Image 2.1 is a general edit
+  model, so switch back to the regular <PluginIcon name="edit" text="Edit" /> mode
+  (or any other mode) for text-guided edits. RMBG 3.0, in contrast, can only
+  remove backgrounds.
 
 ### Combining multiple images
 
