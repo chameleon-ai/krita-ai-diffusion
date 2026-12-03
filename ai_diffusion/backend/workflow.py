@@ -1814,7 +1814,10 @@ def prepare(
 
     model_set = models.for_arch(arch)
     has_ip_adapter = model_set.ip_adapter.find(ControlMode.reference) is not None
-    i.models.loras += _get_sampling_lora(style, is_live, model_set, models)
+    i.models.loras = unique(
+        i.models.loras + _get_sampling_lora(style, is_live, model_set, models),
+        key=lambda l: l.name,
+    )
     all_control = cond.control + [c for r in cond.regions for c in r.control]
     face_weight = median_or_zero(c.strength for c in all_control if c.mode is ControlMode.face)
     if face_weight > 0:

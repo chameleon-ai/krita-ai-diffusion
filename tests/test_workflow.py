@@ -557,6 +557,41 @@ def test_sensenova_lora_model_only():
     assert clip.model == workflow.Output(1, 1)  # CLIP embedded in the checkpoint
 
 
+def test_sensenova_turbo_lora_applied_once():
+    checkpoint = "sensenova_u1.6_8b_mot_int8_convrot.safetensors"
+    lora = "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
+    models = ClientModels()
+    models.checkpoints = {
+        checkpoint: CheckpointInfo(checkpoint, Arch.sensenova, FileFormat.checkpoint)
+    }
+    models.loras = [lora]
+    models.resources[resource_id(ResourceKind.lora, Arch.sensenova, "turbo")] = lora
+
+    style = Style(Path("default.json"))
+    style.architecture = Arch.sensenova
+    style.checkpoints = [checkpoint]
+    style.sampler = "SenseNova - Turbo"
+    style.loras.append({"name": lora, "strength": 1.0})
+
+    job = workflow.prepare(
+        WorkflowKind.generate,
+        Extent(1024, 1024),
+        ConditioningInput("a cat"),
+        style,
+        seed=42,
+        perf=default_perf,
+        models=models,
+        files=files,
+    )
+    assert job.models
+    assert [l.name for l in job.models.loras] == [lora]
+
+    w = workflow.create(job, models)
+    loaders = [n for n in w.root.values() if n["class_type"] == "LoraLoaderModelOnly"]
+    assert len(loaders) == 1
+    assert loaders[0]["inputs"]["lora_name"] == lora
+
+
 def test_sensenova_requires_full_checkpoint():
     w = ComfyWorkflow()
     models = ClientModels()
