@@ -1123,6 +1123,9 @@ class ComfyWorkflow:
     def image_to_mask(self, image: Output):
         return self.add("ImageToMask", 1, image=image, channel="red")
 
+    def invert_mask(self, mask: Output):
+        return self.add("InvertMask", 1, mask=mask)
+
     def composite_image_masked(
         self, source: Output, destination: Output, mask: Output | None, x=0, y=0
     ):

@@ -64,6 +64,9 @@ class JobParams:
     seed: int = 0
     has_mask: bool = False
     is_layered: bool = False
+    layer_names: list[str] | None = (
+        None  # names for layered results, if not the default "[Layer N]"
+    )
     inpaint_mode: InpaintMode | None = None
     frame: tuple[int, int, int] = (0, 0, 0)
     animation_id: str = ""

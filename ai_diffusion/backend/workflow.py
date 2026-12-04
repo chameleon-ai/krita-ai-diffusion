@@ -1171,19 +1171,26 @@ def refine(
     in_image = scale_to_initial(extent, w, in_image, models)
     prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
     latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
+    if models.arch is Arch.rmbg3:
+        # The decoded image is a grayscale alpha matte (white = foreground).
+        # Since ComfyUI 0.46, ImageToMask no longer inverts the channel, and
+        # JoinImageWithAlpha applies alpha = 1 - mask. Emit the background and
+        # the separated foreground (in that order) so the plugin creates one
+        # layer for each. NSFW filter / scaling are skipped, as they would
+        # resample or flatten the matte.
+        sampler_params = _sampler_params(sampling, extent.desired)
+        sampler = w.sampler_custom_advanced(model, prompt, latent, models.arch, **sampler_params)
+        out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
+        mask = w.image_to_mask(out_image)
+        background = w.join_image_with_alpha(in_image, mask)
+        foreground = w.join_image_with_alpha(in_image, w.invert_mask(mask))
+        w.send_image(w.batch_image(background, foreground))
+        return w
     latent_batch = w.batch_latent(latent, misc.batch_count)
     model, prompt = apply_control(w, model, prompt, cond.all_control, extent.desired, vae, models)
     sampler_params = _sampler_params(sampling, extent.desired)
     sampler = w.sampler_custom_advanced(model, prompt, latent_batch, models.arch, **sampler_params)
     out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
-    if models.arch is Arch.rmbg3:
-        # The decoded image is a grayscale alpha matte (white = foreground).
-        # Apply it as the alpha channel of the original image and skip
-        # NSFW filter / scaling, which would resample or flatten the matte.
-        matte = w.image_to_mask(out_image)
-        out_image = w.join_image_with_alpha(in_image, matte)
-        w.send_image(out_image)
-        return w
     out_image = w.nsfw_filter(out_image, sensitivity=misc.nsfw_filter)
     out_image = scale_to_target(extent, w, out_image, models)
     w.send_image(out_image)
@@ -1212,18 +1219,21 @@ def refine_region(
     in_image = w.load_image(ensure(images.initial_image), alpha=models.arch.supports_alpha)
     in_image = scale_to_initial(extent, w, in_image, models)
     if models.arch is Arch.rmbg3:
-        # Produce a full-image alpha matte and apply it to the source, then crop to the
-        # selected region. The selection is only used as a compositing boundary; the matte
-        # itself is computed over the whole image (the model is not selection-aware).
+        # Produce a full-image alpha matte (white = foreground) and apply it to the source,
+        # then crop to the selected region. The selection is only used as a compositing
+        # boundary; the matte itself is computed over the whole image (the model is not
+        # selection-aware). Like refine, emit background + foreground as separate layers.
         prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
-        latent_batch = w.batch_latent(ensure(latent), misc.batch_count)
         sampler_params = _sampler_params(sampling, extent.initial)
         sampler = w.sampler_custom_advanced(
-            model, prompt, latent_batch, models.arch, **sampler_params
+            model, prompt, ensure(latent), models.arch, **sampler_params
         )
         out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
-        matte = w.image_to_mask(out_image)
-        out_image = w.join_image_with_alpha(in_image, matte)
+        mask = w.image_to_mask(out_image)
+        out_image = w.batch_image(
+            w.join_image_with_alpha(in_image, mask),
+            w.join_image_with_alpha(in_image, w.invert_mask(mask)),
+        )
         out_image = scale_to_target(extent, w, out_image, models)
         if extent.target != inpaint.target_bounds.extent:
             out_image = w.crop_image(out_image, inpaint.target_bounds)
