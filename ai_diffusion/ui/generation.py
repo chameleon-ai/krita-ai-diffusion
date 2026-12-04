@@ -328,7 +328,7 @@ class GenerationWidget(QWidget):
             self.model.arch is Arch.rmbg3
             or (
                 self.model.inpaint.mode is InpaintMode.remove_background
-                and self.model.arch is Arch.qwen2
+                and self.model.arch in (Arch.qwen2, Arch.ming)
             )
         )
         if not has_selection and not is_region_only:
@@ -381,9 +381,9 @@ class GenerationWidget(QWidget):
         actions[0].setEnabled(not is_rmbg3)
         for action in actions[1:-2]:
             action.setEnabled(can_use_inpaint_mode)
-        # "Remove Background" is selectable on Qwen 2.1 (as a mode) and RMBG 3.0
-        # (its fixed category); "Edit" is not selectable for RMBG 3.0
-        actions[-2].setEnabled(self.model.arch is Arch.qwen2 or is_rmbg3)
+        # "Remove Background" is selectable on Qwen 2.1 and Ming Image (as a mode) and
+        # RMBG 3.0 (its fixed category); "Edit" is not selectable for RMBG 3.0
+        actions[-2].setEnabled(self.model.arch in (Arch.qwen2, Arch.ming) or is_rmbg3)
         actions[-1].setEnabled(self.model.can_edit and not is_rmbg3)
 
         mode_text = _("Generate")

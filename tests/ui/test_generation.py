@@ -22,6 +22,7 @@ from ai_diffusion.style import Style
 from ai_diffusion.ui.control import ControlAdvancedPanel, LoraAdvancedPanel
 from ai_diffusion.ui.generation import GenerationWidget
 from ai_diffusion.ui.lora import LoraPreviewMenu, LoraSelectionDialog
+from ai_diffusion.util import is_one
 
 from ..conftest import qtapp
 from ..mock.client import MockClient
@@ -103,7 +104,7 @@ async def test_generate_button_label(workflows_dir: Path):
             "Remove Background",
             "Edit",
         ]
-        # "Remove Background" is only available with Qwen Image 2.1 styles
+        # "Remove Background" is only available with Qwen Image 2.1 / Ming Image styles
         assert all(not action.isEnabled() for action in mode_actions[1:-2])
         assert not mode_actions[-2].isEnabled()
 
@@ -119,6 +120,24 @@ async def test_generate_button_label(workflows_dir: Path):
         assert mode_actions[-2].isEnabled()  # Remove Background is the fixed category
         assert not mode_actions[0].isEnabled()  # Generate would switch to another model
         assert not mode_actions[-1].isEnabled()  # Edit is not selectable
+        model.active_style = _make_style()
+        assert widget.mode_button.text() == "Generate"
+        assert not mode_actions[-2].isEnabled()
+
+        # -- 1c. Ming Image 0.2 offers "Remove Background" as an edit mode, while
+        #    plain Generate / Edit remain available --
+        client.models.checkpoints["ming_image_0.2_design_int8_convrot.safetensors"] = (
+            CheckpointInfo("ming_image_0.2_design_int8_convrot.safetensors", Arch.ming)
+        )
+        model.active_style = _make_style("ming_image_0.2_design_int8_convrot.safetensors")
+        assert widget.mode_button.text() == "Generate"  # not a dedicated removal model
+        assert mode_actions[-2].isEnabled()  # Remove Background is selectable
+        assert mode_actions[-1].isEnabled()  # Edit is still selectable
+        widget.change_inpaint_mode(InpaintMode.remove_background, True)
+        assert is_one(model.strength)  # the fixed instruction requires the full schedule
+        assert widget.generate_button.operation == "Remove Background"
+        assert widget.mode_button.text() == "Remove Background"
+        widget.change_inpaint_mode(InpaintMode.automatic, False)
         model.active_style = _make_style()
         assert widget.mode_button.text() == "Generate"
         assert not mode_actions[-2].isEnabled()

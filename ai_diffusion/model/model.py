@@ -310,7 +310,7 @@ class DocumentModel(QObject, ObservableProperties):
         if (
             self.inpaint.mode is InpaintMode.remove_background
             and self.is_editing
-            and arch is Arch.qwen2
+            and arch in (Arch.qwen2, Arch.ming)
         ):
             # The fixed edit instruction replaces the user prompt and requires the full schedule
             strength = 1.0

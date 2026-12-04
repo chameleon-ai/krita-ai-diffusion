@@ -67,6 +67,15 @@ _qwen21_remove_background_prompt = "Remove the background, and output a PNG imag
 # Module-level so it can be referenced from encode_prompt, where `_` is shadowed.
 _qwen21_remove_background_error = _("Remove Background requires a source image")
 
+# Fixed edit instruction for the Ming Image 0.2 "Remove Background" mode. Ming has no
+# dedicated matting head: its transparency is prompt-driven, and the 4-channel VAE decodes
+# the result as RGBA, where the alpha channel is the matte of the separated subject.
+_ming_remove_background_prompt = (
+    "RGBA, 4-channel, transparent background. Remove the background and keep only the main "
+    "subject as a cutout with clean edges."
+)
+_ming_remove_background_error = _("Remove Background requires a source image")
+
 # The auto_prompt branch of the official template: when the user provides a subject note,
 # a vision LLM rewrites the matte instruction. Only used when the Edit prompt is non-empty.
 _rmbg3_system_prompt = """You are the prompt writer for an image matting model (RMBG 3.0). You receive a photo and, optionally, a short note from the user about what the subject is or what material it is made of.
@@ -695,6 +704,15 @@ def encode_prompt(
             positive, negative = w.hidream_reference_images(positive, negative, refs[:5])
         pos, _, neg, _ = w.sensenova_conditioning(clip.model, positive, negative)
         return ConditioningOutput(pos, neg), None
+    if arch is Arch.ming and cond.remove_background:
+        # The fixed edit instruction is mandatory; the user prompt, control layers and
+        # region logic are bypassed, as transparency is prompt-driven for this model.
+        if image is None:
+            raise ValueError(_ming_remove_background_error)
+        edit = w.text_encode_ming_image_edit(
+            clip.model, _ming_remove_background_prompt, [image], vae
+        )
+        return ConditioningOutput(edit, edit), None
     if arch is Arch.ming:
         # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
         # A single conditioning is produced, so there is no negative prompt and no CFG.
@@ -1401,16 +1419,34 @@ def refine(
         out_image = scale_to_target(extent, w, out_image, models)
         w.send_image(out_image)
         return w
-    if models.arch is Arch.ming and cond.edit_reference:
+    if models.arch is Arch.ming and (cond.edit_reference or cond.remove_background):
         # The edit graph from the official template samples with the LCM sampler. The decoded
         # image is RGBA (4-channel VAE), so the NSFW filter, which only handles 3-channel
         # images, is skipped.
-        latent_batch = w.batch_latent(latent, misc.batch_count)
+        # In Remove Background mode the output is two layers (not a batch of images), so
+        # the latent is not replicated.
+        latent_sample = (
+            latent if cond.remove_background else w.batch_latent(latent, misc.batch_count)
+        )
         sampler_params = _sampler_params(sampling, extent.desired)
         out_latent = w.sampler_custom_advanced(
-            model, prompt, latent_batch, models.arch, sampler_node=w.sampler_lcm(), **sampler_params
+            model,
+            prompt,
+            latent_sample,
+            models.arch,
+            sampler_node=w.sampler_lcm(),
+            **sampler_params,
         )
         out_image = vae_decode(w, vae, out_latent, checkpoint.tiled_vae)
+        if cond.remove_background:
+            # The alpha channel of the decoded image is the matte of the separated subject
+            # (1 = opaque). Apply it to the original pixels and emit the background and the
+            # separated foreground (in that order) as separate layers, like RMBG and Qwen 2.1.
+            mask = w.image_to_mask(out_image, channel="alpha")
+            out_image = w.batch_image(
+                w.join_image_with_alpha(in_image, mask),
+                w.join_image_with_alpha(in_image, w.invert_mask(mask)),
+            )
         out_image = scale_to_target(extent, w, out_image, models)
         w.send_image(out_image)
         return w
@@ -1488,6 +1524,27 @@ def refine_region(
         latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
         sampler = w.sampler_custom_advanced(model, prompt, latent, models.arch, **sampler_params)
         out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
+        mask = w.image_to_mask(out_image, channel="alpha")
+        out_image = w.batch_image(
+            w.join_image_with_alpha(in_image, mask),
+            w.join_image_with_alpha(in_image, w.invert_mask(mask)),
+        )
+        out_image = scale_to_target(extent, w, out_image, models)
+        if extent.target != inpaint.target_bounds.extent:
+            out_image = w.crop_image(out_image, inpaint.target_bounds)
+        w.send_image(out_image)
+        return w
+    if models.arch is Arch.ming and cond.remove_background:
+        # Like refine, the alpha channel of the decoded RGBA image is the matte. Like the
+        # RMBG and Qwen 2.1 branches, the selection is only used as a compositing boundary:
+        # the edit is computed over the whole image, then cropped to the selected region.
+        prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
+        sampler_params = _sampler_params(sampling, extent.initial)
+        latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
+        out_latent = w.sampler_custom_advanced(
+            model, prompt, latent, models.arch, sampler_node=w.sampler_lcm(), **sampler_params
+        )
+        out_image = vae_decode(w, vae, out_latent, checkpoint.tiled_vae)
         mask = w.image_to_mask(out_image, channel="alpha")
         out_image = w.batch_image(
             w.join_image_with_alpha(in_image, mask),
@@ -1841,7 +1898,7 @@ def build_instructions(cond: ConditioningInput, arch: Arch, inpaint: InpaintMode
         # The fixed matte instruction is applied in encode_prompt; the user prompt is ignored.
         # Do not prepend inpaint-mode / control instructions, which would corrupt it.
         return cond.positive
-    if arch is Arch.qwen2 and inpaint is InpaintMode.remove_background:
+    if arch in (Arch.qwen2, Arch.ming) and inpaint is InpaintMode.remove_background:
         # The fixed edit instruction is applied in encode_prompt; the user prompt is ignored.
         # Do not prepend inpaint-mode / control instructions, which would corrupt it.
         return cond.positive

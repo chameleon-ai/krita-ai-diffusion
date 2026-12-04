@@ -178,6 +178,44 @@ A few things to keep in mind:
   (or any other mode) for text-guided edits. RMBG 3.0, in contrast, can only
   remove backgrounds.
 
+### Ming Image 0.2 — Remove Background
+
+**Ming Image 0.2** is a general generation and edit model which can also
+separate the subject from the background. Like Qwen Image 2.1, the plugin offers
+this as a dedicated mode: open the dropdown menu next to the
+<PluginIcon name="generate" text="Generate" /> button and select
+<PluginIcon name="inpaint-remove_background" text="Remove Background" />.
+
+The mode uses the same checkpoint, text encoder and VAE as a regular
+_Ming Image 0.2_ edit — no additional model files are required — and runs a
+fixed edit instruction asking for a transparent background, so the text prompt
+is ignored. The model's 4-channel VAE decodes the result as an RGBA image where
+the subject is opaque and the background transparent, and the plugin applies
+that to your original image. As with RMBG 3.0 and Qwen Image 2.1, applying the
+result places **two layers** on the canvas: a _Background_ layer with the
+subject cut out, and a _Foreground_ layer containing only the separated
+subject. Since the original pixels are kept, you can still adjust both layers
+afterwards.
+
+A few things to keep in mind:
+
+* **The strength is fixed at 100%.** The mode requires the model's full
+  denoising schedule, so the strength slider is set to 100% when you select it.
+* **Works with or without a selection.** Without a selection the whole visible
+  image is processed. With a selection the edit is still computed over the whole
+  image, but the two layers are placed within the selection bounds.
+* **Requires the Ming Image 0.2 models** (a checkpoint plus the
+  `ming_image_0.2_ling_mini` text encoder and the `ming_image_vae`), which are
+  large. Like RMBG 3.0, they are intended for local servers only — see the
+  [ComfyUI Setup](/comfyui-setup) guide. The mode is only available while a
+  Ming Image 0.2 style is active.
+* **The same style still does regular edits and generation.** Ming Image 0.2 is
+  a general model, so switch back to the regular
+  <PluginIcon name="edit" text="Edit" /> mode (or Generate) for other tasks.
+* **Edge quality is model-dependent.** Unlike RMBG 3.0, Ming has no dedicated
+  matting head: the transparency is produced by the model itself, so fine
+  details like hair or glass may not always cut out as cleanly.
+
 ### Combining multiple images
 
 You can use multiple images as input for edit models for various tasks:

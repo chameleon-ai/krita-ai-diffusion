@@ -548,6 +548,134 @@ def test_ming_edit_workflow():
     assert scheduler["inputs"]["steps"] == 12
 
 
+def test_ming_remove_background_workflow():
+    w = ComfyWorkflow()
+    models = ming_models()
+
+    image = Image.create(Extent(512, 512))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("ming_image_0.2_design_int8_convrot.safetensors", Arch.ming)
+    sampling = SamplingInput("euler", "simple", 1.0, 12, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("", remove_background=True), sampling)
+    # A non-zero NSFW sensitivity would be applied on the normal refine path;
+    # it must not resample the matte.
+    misc = workflow.MiscParams(1, 0.0, 0.5)
+
+    workflow.refine(w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.ming))
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "ModelAttentionBackend",
+        "ModelSamplingFlux",
+        "TextEncodeMingImageEdit",
+        "VAEEncode",
+        "SamplerLCM",  # the edit graph samples with the LCM sampler
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+        "ImageToMask",
+        "InvertMask",
+        "JoinImageWithAlpha",
+        "ImageBatch",
+        "ETN_SaveImageCache",
+        "BasicGuider",  # cfg == 1.0 -> no CFGGuider
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    # The fixed instruction bypasses the user prompt, and the NSFW filter
+    # only handles 3-channel images, so it must be skipped on this path.
+    assert "ETN_NSFWFilter" not in types
+    assert "CFGGuider" not in types
+
+    clip = next(n for n in nodes.values() if n["class_type"] == "CLIPLoader")
+    assert clip["inputs"]["type"] == "qwen_image"
+    assert clip["inputs"]["clip_name"] == "ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors"
+    vae = next(n for n in nodes.values() if n["class_type"] == "VAELoader")
+    assert vae["inputs"]["vae_name"] == "ming_image_vae_bf16.safetensors"
+
+    encode = next(n for n in nodes.values() if n["class_type"] == "TextEncodeMingImageEdit")
+    # The fixed instruction replaces the (ignored) user prompt
+    assert encode["inputs"]["prompt"] == workflow._ming_remove_background_prompt
+    assert "images.image_1" in encode["inputs"]
+
+    # The final output must be a batch of two RGBA images (not a scaled/re-masked image):
+    # the background first, then the separated foreground. The alpha channel of the
+    # decoded RGBA image is the matte, and JoinImageWithAlpha applies alpha = 1 - mask,
+    # so the foreground cutout requires the inverted mask.
+    save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
+    batch_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageBatch")
+    assert save["inputs"]["images"] == [batch_id, 0]
+
+    mask_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageToMask")
+    assert nodes[mask_id]["inputs"]["channel"] == "alpha"
+    invert_id = next(k for k, n in nodes.items() if n["class_type"] == "InvertMask")
+    assert nodes[invert_id]["inputs"]["mask"] == [mask_id, 0]
+    joins = {
+        tuple(n["inputs"]["alpha"]): k
+        for k, n in nodes.items()
+        if n["class_type"] == "JoinImageWithAlpha"
+    }
+    assert set(joins) == {(mask_id, 0), (invert_id, 0)}
+    assert nodes[batch_id]["inputs"]["image1"] == [joins[(mask_id, 0)], 0]  # background
+    assert nodes[batch_id]["inputs"]["image2"] == [joins[(invert_id, 0)], 0]  # foreground
+
+
+def test_ming_remove_background_region_workflow():
+    w = ComfyWorkflow()
+    models = ming_models()
+
+    image = Image.create(Extent(512, 512))
+    images = ImageInput.from_extent(image.extent)
+    images.initial_image = image
+    bounds = Bounds(64, 64, 256, 256)
+    images.hires_mask = Mask.rectangle(bounds, Bounds(0, 0, *image.extent)).to_image()
+    checkpoint = CheckpointInput("ming_image_0.2_design_int8_convrot.safetensors", Arch.ming)
+    sampling = SamplingInput("euler", "simple", 1.0, 12, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("", remove_background=True), sampling)
+    inpaint = InpaintParams(InpaintMode.remove_background, bounds)
+    misc = workflow.MiscParams(1, 0.0, 0.5)
+
+    workflow.refine_region(
+        w, images, checkpoint, cond, sampling, inpaint, misc, models.for_arch(Arch.ming)
+    )
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "TextEncodeMingImageEdit",
+        "VAEEncode",
+        "SamplerLCM",
+        "VAEDecode",
+        "ImageToMask",
+        "InvertMask",
+        "JoinImageWithAlpha",
+        "ImageBatch",
+        "ImageCrop",
+        "ETN_SaveImageCache",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    # Like refine, the NSFW filter is skipped and the user prompt is ignored
+    assert "ETN_NSFWFilter" not in types
+
+    encode = next(n for n in nodes.values() if n["class_type"] == "TextEncodeMingImageEdit")
+    assert encode["inputs"]["prompt"] == workflow._ming_remove_background_prompt
+
+    # The selection is only a compositing boundary: the edit is computed over the
+    # whole image, then the batch is cropped to the selected region.
+    batch_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageBatch")
+    crop_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageCrop")
+    crop = nodes[crop_id]
+    assert crop["inputs"]["image"] == [batch_id, 0]
+    assert crop["inputs"]["x"] == bounds.x
+    assert crop["inputs"]["y"] == bounds.y
+    assert crop["inputs"]["width"] == bounds.width
+    assert crop["inputs"]["height"] == bounds.height
+    save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
+    assert save["inputs"]["images"] == [crop_id, 0]
+
+
 def test_sensenova_edit_workflow():
     w = ComfyWorkflow()
     models = ClientModels()
@@ -979,6 +1107,22 @@ def test_prepare_prompt_qwen21_remove_background():
 
     result = workflow.prepare_prompts(
         cond, style, 1, Arch.qwen2, InpaintMode.remove_background, files=files
+    )
+    assert result.conditioning is not None
+    assert result.conditioning.positive == "inpaint prompt"
+    assert result.conditioning.edit_reference is False
+
+
+def test_prepare_prompt_ming_remove_background():
+    # Like Qwen 2.1, the fixed edit instruction is injected in encode_prompt for Ming,
+    # so no generic inpaint-mode prefix may be prepended to the (ignored) user prompt.
+    files = FileLibrary(FileCollection(), FileCollection())
+    style = Style(Path("default.json"))
+    style.checkpoints = []
+    cond = ConditioningInput("inpaint prompt")
+
+    result = workflow.prepare_prompts(
+        cond, style, 1, Arch.ming, InpaintMode.remove_background, files=files
     )
     assert result.conditioning is not None
     assert result.conditioning.positive == "inpaint prompt"
