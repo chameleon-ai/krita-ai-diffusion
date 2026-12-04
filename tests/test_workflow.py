@@ -247,6 +247,32 @@ def test_rmbg3_subject_note_workflow():
     assert any(n["class_type"] == "ImageBatch" for n in nodes.values())
 
 
+def test_rmbg3_keeps_source_resolution():
+    w = ComfyWorkflow()
+    models = ClientModels()
+    models.checkpoints = {
+        "rmbg3_int8_convrot.safetensors": CheckpointInfo(
+            "rmbg3_int8_convrot.safetensors", Arch.rmbg3, FileFormat.diffusion
+        )
+    }
+    models.resources["text_encoder-qwen3vl_4b-all"] = "qwen3vl_4b_int8_convrot.safetensors"
+    models.resources["vae-default-rmbg3"] = "flux2-vae.safetensors"
+
+    image = Image.create(Extent(1920, 1080))
+    # prepare_diffusion_input rounds 1080 up to 1088 (multiple of 16); RMBG must not resize to it.
+    extent = workflow.ScaledExtent(
+        Extent(1920, 1080), Extent(1920, 1088), Extent(1920, 1088), Extent(1920, 1080)
+    )
+    checkpoint = CheckpointInput("rmbg3_int8_convrot.safetensors", Arch.rmbg3)
+    sampling = SamplingInput("euler", "simple", 1.0, 4, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput(""), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.rmbg3))
+
+    assert not any(n["class_type"] == "ImageScale" for n in w.root.values())
+
+
 def test_prepare_lora():
     models = ClientModels()
     models.checkpoints = {"CP": CheckpointInfo("CP", Arch.sd15)}

@@ -1209,7 +1209,11 @@ def refine(
     model, regions = apply_attention_mask(w, model, cond, clip, extent.initial)
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
     in_image = w.load_image(image, alpha=models.arch.supports_alpha)
-    in_image = scale_to_initial(extent, w, in_image, models)
+    if models.arch is not Arch.rmbg3:
+        # RMBG handles its own sizing (TextEncodeFibo2 crops to a trained size), and the
+        # matte is resized back to the source by JoinImageWithAlpha. Resizing here to a
+        # multiple of 16 would stretch non-compliant resolutions, e.g. 1080 -> 1088.
+        in_image = scale_to_initial(extent, w, in_image, models)
     te_name = models.text_encoder["qwen3vl_4b"] if models.arch is Arch.rmbg3 else None
     prompt, latent = encode_prompt(
         w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae, te_name=te_name
@@ -1261,7 +1265,8 @@ def refine_region(
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
 
     in_image = w.load_image(ensure(images.initial_image), alpha=models.arch.supports_alpha)
-    in_image = scale_to_initial(extent, w, in_image, models)
+    if models.arch is not Arch.rmbg3:
+        in_image = scale_to_initial(extent, w, in_image, models)
     if models.arch is Arch.rmbg3:
         # Produce a full-image alpha matte (white = foreground) and apply it to the source,
         # then crop to the selected region. The selection is only used as a compositing
