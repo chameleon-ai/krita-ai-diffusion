@@ -92,6 +92,7 @@ class Arch(Enum):
     zimage = "Z-Image"
     ernie = "ERNIE Image"
     krea2 = "Krea 2"
+    rmbg3 = "RMBG 3.0"
     moss = "Moss"
 
     auto = "Automatic"
@@ -139,6 +140,10 @@ class Arch(Enum):
             return Arch.ernie
         if string == "krea2":
             return Arch.krea2
+        # RMBG-3.0 is a Fibo 2.0 fine-tune; the diffusion model reports base_model "fibo2".
+        # Only claim files named rmbg3, other Fibo 2.0 models are not supported (return None).
+        if "rmbg3" in filename:
+            return Arch.rmbg3
         if string == "moss-image":
             return Arch.moss
         return None
@@ -196,15 +201,15 @@ class Arch(Enum):
 
     @property
     def supports_cfg(self):
-        return self not in [Arch.flux, Arch.flux_k]
+        return self not in [Arch.flux, Arch.flux_k, Arch.rmbg3]
 
     @property
     def supports_alpha(self):
-        return self is Arch.qwen2
+        return self in [Arch.qwen2, Arch.rmbg3]
 
     @property
     def is_edit(self):  # edit models make changes to input images
-        return self in [Arch.flux_k, Arch.qwen_e, Arch.qwen_e_p]
+        return self in [Arch.flux_k, Arch.qwen_e, Arch.qwen_e_p, Arch.rmbg3]
 
     @property
     def supports_edit(self):  # includes text-to-image models that can also edit
@@ -256,6 +261,8 @@ class Arch(Enum):
                 return ["ministral"]
             case Arch.krea2:
                 return ["qwen_3vl_4b"]
+            case Arch.rmbg3:
+                return ["qwen3vl_4b"]
             case Arch.moss:
                 return ["qwen_35_9b"]
             case _:
@@ -282,6 +289,7 @@ class Arch(Enum):
             Arch.zimage,
             Arch.ernie,
             Arch.krea2,
+            Arch.rmbg3,
             Arch.moss,
         ]
 
@@ -829,6 +837,9 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.text_encoder, Arch.all, "ministral"): ["ministral-3-3b", "ministral"],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_3vl_4b"): ["qwen3vl_4b", "qwen_3vl_4b", "qwen3-vl-4b"],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_3vl_8b"): ["qwen3vl_8b", "qwen_3vl_8b", "qwen3-vl-8b"],
+    # RMBG-3.0 (Fibo 2.0) uses a Qwen3-VL-4B text encoder, distinct from krea2's (different file/quantization).
+    # Discovered under Arch.all like the other text encoders.
+    resource_id(ResourceKind.text_encoder, Arch.all, "qwen3vl_4b"): ["qwen3vl_4b_int8_convrot", "rmbg3*qwen3vl"],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_35_9b"): ["qwen35_9b", "qwen3.5_9b", "qwen3.5-9b", "qwen35-9b"],
     resource_id(ResourceKind.vae, Arch.sd15, "default"): ["vae-ft-mse-840000-ema"],
     resource_id(ResourceKind.vae, Arch.sdxl, "default"): ["sdxl_vae"],
@@ -848,6 +859,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.vae, Arch.zimage, "default"): ["z-image", "flux-", "flux_", "flux/", "flux1", "ae.s"],
     resource_id(ResourceKind.vae, Arch.ernie, "default"): ["flux2"],
     resource_id(ResourceKind.vae, Arch.krea2, "default"): ["qwen_image"],
+    resource_id(ResourceKind.vae, Arch.rmbg3, "default"): ["flux2-vae"],
     resource_id(ResourceKind.vae, Arch.moss, "default"): ["flux2"],
 }
 # fmt: on
@@ -888,6 +900,8 @@ required_resource_ids = {
     ResourceId(ResourceKind.vae, Arch.ernie, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.krea2, "qwen_3vl_4b"),
     ResourceId(ResourceKind.vae, Arch.krea2, "default"),
+    ResourceId(ResourceKind.text_encoder, Arch.rmbg3, "qwen3vl_4b"),
+    ResourceId(ResourceKind.vae, Arch.rmbg3, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.moss, "qwen_35_9b"),
     ResourceId(ResourceKind.vae, Arch.moss, "default"),
 }

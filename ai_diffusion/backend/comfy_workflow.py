@@ -706,6 +706,29 @@ class ComfyWorkflow:
         positive, negative, _ = self.add("TextEncodeQwenImage21", 3, **args)
         return ConditioningOutput(positive, negative)
 
+    def text_encode_fibo2(
+        self, clip: Output, image: Output, prompt: str, vae: Output | None = None
+    ):
+        # Fibo 2.0 (RMBG-3.0): the node produces both the conditioning and the initial latent.
+        # A single image is center-cropped by the node to its trained (~1MP) resolution.
+        positive, negative, latent = self.add(
+            "TextEncodeFibo2",
+            3,
+            clip=clip,
+            prompt=prompt,
+            negative_prompt="",
+            vae=vae,
+            **{"images.image_1": image},
+            width=0,
+            height=0,
+            batch_size=1,
+        )
+        return ConditioningOutput(positive, negative), latent
+
+    def join_image_with_alpha(self, image: Output, alpha: Output):
+        # The mask is bilinearly resized to the image size and converted to alpha
+        return self.add("JoinImageWithAlpha", 1, image=image, alpha=alpha)
+
     def background_region(self, conditioning: Output):
         return self.add("ETN_BackgroundRegion", 1, conditioning=conditioning)
 

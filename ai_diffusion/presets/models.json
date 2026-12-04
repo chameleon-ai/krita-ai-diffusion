@@ -200,7 +200,10 @@
       ]
     },
     {
-      "id": "vae-default-flux2_4b",
+      "id": [
+        "vae-default-flux2_4b",
+        "vae-default-rmbg3"
+      ],
       "name": "VAE (Flux 2)",
       "files": [
         {
@@ -692,6 +695,16 @@
           "path": "models/model_patches/Z-Image-Turbo-Fun-Controlnet-Tile-2.1-lite-2601-8steps.safetensors",
           "url": "https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1/resolve/main/Z-Image-Turbo-Fun-Controlnet-Tile-2.1-lite-2601-8steps.safetensors",
           "sha256": "880bf452b060abfcbccedee56f8d3dbf8aed2cb0311b599210361b414fc8f2fd"
+        }
+      ]
+    },
+    {
+      "id": "text_encoder-qwen3vl_4b-rmbg3",
+      "name": "Qwen 3 VL 4B (RMBG 3.0)",
+      "files": [
+        {
+          "path": "models/text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+          "url": "https://huggingface.co/briaai/RMBG-3.0-Comfy/resolve/main/text_encoders/qwen3vl_4b_int8_convrot.safetensors"
         }
       ]
     }

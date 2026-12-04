@@ -116,5 +116,12 @@
         "steps": 20,
         "minimum_steps": 3,
         "cfg": 5.0
+    },
+    "RMBG 3.0 - Euler": {
+        "sampler": "euler",
+        "scheduler": "simple",
+        "steps": 4,
+        "minimum_steps": 4,
+        "cfg": 1.0
     }
 }
