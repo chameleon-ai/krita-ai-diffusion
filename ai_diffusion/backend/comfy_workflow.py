@@ -1147,8 +1147,10 @@ class ComfyWorkflow:
         scaled = self.scale_image(img, extent, method="bilinear")
         return self.image_to_mask(scaled)
 
-    def image_to_mask(self, image: Output):
-        return self.add("ImageToMask", 1, image=image, channel="red")
+    def image_to_mask(self, image: Output, channel: str = "red"):
+        # Since ComfyUI 0.46, the node returns the raw channel without inverting it.
+        # channel="alpha" can be used to extract the matte from a decoded RGBA image.
+        return self.add("ImageToMask", 1, image=image, channel=channel)
 
     def invert_mask(self, mask: Output):
         return self.add("InvertMask", 1, mask=mask)

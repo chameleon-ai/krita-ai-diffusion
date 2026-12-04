@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..backend.resources import Arch
 from ..backend.workflow import InpaintMode
 from ..localization import translate as _
 from ..model.jobs import JobKind
@@ -259,6 +260,7 @@ class GenerationWidget(QWidget):
         InpaintMode.add_object: _("Add Content"),
         InpaintMode.remove_object: _("Remove Content"),
         InpaintMode.replace_background: _("Replace Background"),
+        InpaintMode.remove_background: _("Remove Background"),
     }
 
     def _mk_action(self, mode: InpaintMode, text: str, icon: str, is_edit: bool | None = False):
@@ -281,6 +283,7 @@ class GenerationWidget(QWidget):
         add(InpaintMode.add_object, "", "inpaint-add_object")
         add(InpaintMode.remove_object, "", "inpaint-remove_object")
         add(InpaintMode.replace_background, "", "inpaint-replace_background")
+        add(InpaintMode.remove_background, "", "inpaint-remove_background", is_edit=True)
         add(InpaintMode.add_object, _("Edit"), "edit", is_edit=True)
         return menu
 
@@ -294,6 +297,8 @@ class GenerationWidget(QWidget):
 
     def change_inpaint_mode(self, mode: InpaintMode, is_edit: bool | None):
         self.model.inpaint.mode = mode
+        if mode is InpaintMode.remove_background:
+            self.model.strength = 1.0  # the fixed instruction requires the full schedule
         if is_edit is not None:
             self.model.edit_mode = is_edit
 
@@ -318,10 +323,18 @@ class GenerationWidget(QWidget):
             self.model.mask_source is MaskSource.selection
             and self.model.document.selection_bounds is not None
         )
+        is_remove_bg = (
+            self.model.inpaint.mode is InpaintMode.remove_background
+            and self.model.arch is Arch.qwen2
+        )
         if not has_selection and not is_region_only:
             if is_edit:
-                icon = "edit"
-                text = _("Edit")
+                if is_remove_bg:
+                    icon = "inpaint-remove_background"
+                    text = self._inpaint_text[InpaintMode.remove_background]
+                else:
+                    icon = "edit"
+                    text = _("Edit")
             elif is_one(self.model.strength):
                 icon = "workspace-generation"
                 text = _("Generate")
@@ -332,7 +345,9 @@ class GenerationWidget(QWidget):
             mode = self.model.resolve_inpaint_mode()
             text = _("Generate")
             if is_edit:
-                text = _("Edit")
+                text = (
+                    self._inpaint_text[InpaintMode.remove_background] if is_remove_bg else _("Edit")
+                )
             elif self.model.strength < 1:
                 text = _("Refine")
             if is_region_only:
@@ -349,23 +364,28 @@ class GenerationWidget(QWidget):
                 else:
                     icon = "refine"
             else:
-                icon = "edit"
+                icon = "inpaint-remove_background" if is_remove_bg else "edit"
 
         self.generate_button.operation = text
         self.generate_button.setIcon(theme.icon(icon))
 
         can_use_inpaint_mode = has_selection and is_one(self.model.strength)
         actions = self.inpaint_menu.actions()
-        for action in actions[1:-1]:
+        for action in actions[1:-2]:
             action.setEnabled(can_use_inpaint_mode)
+        actions[-2].setEnabled(self.model.arch is Arch.qwen2)
         actions[-1].setEnabled(self.model.can_edit)
 
         mode_text = _("Generate")
         mode_icon = "workspace-generation"
         color = theme.mode_generate
         if self.model.edit_mode or self.model.arch.is_edit:
-            mode_text = _("Edit")
-            mode_icon = "edit"
+            if is_remove_bg:
+                mode_text = self._inpaint_text[InpaintMode.remove_background]
+                mode_icon = "inpaint-remove_background"
+            else:
+                mode_text = _("Edit")
+                mode_icon = "edit"
             color = theme.mode_edit
         elif has_selection and is_one(self.model.strength):
             mode = self.model.resolve_inpaint_mode()
