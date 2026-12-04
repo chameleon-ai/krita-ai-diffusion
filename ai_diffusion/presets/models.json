@@ -366,6 +366,26 @@
           "url": "https://huggingface.co/Comfy-Org/SenseNova-U1/resolve/main/checkpoints/sensenova_u1.6_8b_mot_int8_convrot.safetensors"
         }
       ]
+    },
+    {
+      "id": "checkpoint-ming-ming",
+      "name": "Ming Image 0.2 Design [int8]",
+      "files": [
+        {
+          "path": "models/diffusion_models/ming_image_0.2_design_int8_convrot.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/diffusion_models/ming_image_0.2_design_int8_convrot.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-ming_bf16-ming",
+      "name": "Ming Image 0.2 Design [bf16]",
+      "files": [
+        {
+          "path": "models/diffusion_models/ming_image_0.2_design_bf16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/diffusion_models/ming_image_0.2_design_bf16.safetensors"
+        }
+      ]
     }
   ],
   "upscale": [
@@ -715,6 +735,26 @@
         {
           "path": "models/text_encoders/qwen3vl_4b_int8_convrot.safetensors",
           "url": "https://huggingface.co/briaai/RMBG-3.0-Comfy/resolve/main/text_encoders/qwen3vl_4b_int8_convrot.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "text_encoder-ming_image_0.2_ling_mini_2.0-ming",
+      "name": "Ming Image 0.2 Text Encoder [int8]",
+      "files": [
+        {
+          "path": "models/text_encoders/ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/text_encoders/ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "vae-default-ming",
+      "name": "Ming Image 0.2 VAE",
+      "files": [
+        {
+          "path": "models/vae/ming_image_vae_bf16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/vae/ming_image_vae_bf16.safetensors"
         }
       ]
     },

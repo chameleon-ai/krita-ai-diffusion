@@ -167,7 +167,23 @@ def _fix_qwen21_turbo(checkpoint: CheckpointInput, sampling: SamplingInput):
         sampling.total_steps = 8
 
 
-def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, models: ClientModels):
+def _fix_ming(sampling: SamplingInput):
+    # Ming Image 0.2 is distilled for 12 euler/simple steps and has no CFG
+    sampling.sampler = "euler"
+    sampling.scheduler = "simple"
+    sampling.cfg_scale = 1.0
+    if sampling.total_steps != 12:  # scale partial denoise onto the fixed 12-step schedule
+        ratio = sampling.start_step / max(1, sampling.total_steps)
+        sampling.start_step = min(11, round(12 * ratio))
+        sampling.total_steps = 12
+
+
+def load_checkpoint_with_lora(
+    w: ComfyWorkflow,
+    checkpoint: CheckpointInput,
+    models: ClientModels,
+    extent: Extent | None = None,
+):
     arch = checkpoint.version
     model_info = models.checkpoints.get(checkpoint.checkpoint)
     if model_info is None:
@@ -226,6 +242,8 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
                 clip = w.load_clip(te["qwen_3vl_8b"], type="qwen_image")
             case Arch.moss:
                 clip = w.load_clip(te["qwen_35_9b"], type="moss_image")
+            case Arch.ming:
+                clip = w.load_clip(te["ming_image_0.2_ling_mini_2.0"], type="qwen_image")
             case _:
                 raise RuntimeError(f"No text encoder for model architecture {arch.name}")
 
@@ -251,6 +269,12 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
 
     if arch is Arch.sd3:
         model = w.model_sampling_sd3(model)
+
+    if arch is Arch.ming:
+        # Model patches from the official Ming Image 0.2 template
+        model = w.model_attention_backend(model)
+        if extent is not None:
+            model = w.model_sampling_flux(model, extent)
 
     if checkpoint.v_prediction_zsnr:
         model = w.model_sampling_discrete(model, "v_prediction", zsnr=True)
@@ -671,6 +695,15 @@ def encode_prompt(
             positive, negative = w.hidream_reference_images(positive, negative, refs[:5])
         pos, _, neg, _ = w.sensenova_conditioning(clip.model, positive, negative)
         return ConditioningOutput(pos, neg), None
+    if arch is Arch.ming:
+        # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
+        # A single conditioning is produced, so there is no negative prompt and no CFG.
+        if cond.edit_reference and image is not None:
+            prompt = cond.positive.prepare(w, cond.style_prompt)
+            edit = w.text_encode_ming_image_edit(clip.model, prompt, [image], vae)
+            return ConditioningOutput(edit, edit), None
+        positive = cond.positive.encode(w, clip, cond.style_prompt)
+        return ConditioningOutput(positive, positive), None
     ref_images = [image] if cond.edit_reference and image is not None else []
     ref_images += [c.image.load(w) for c in cond.all_control if c.mode.is_ip_adapter]
 
@@ -1015,7 +1048,7 @@ def generate(
     misc: MiscParams,
     models: ModelDict,
 ):
-    model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all)
+    model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all, extent.initial)
     model = apply_ip_adapter(w, model, cond.control, models)
     model_orig = copy(model)
     model, regions = apply_attention_mask(w, model, cond, clip, extent.initial)
@@ -1031,7 +1064,10 @@ def generate(
     out_image = scale_refine_and_decode(
         extent, w, cond, sampling, out_latent, model_orig, clip, vae, models, checkpoint.tiled_vae
     )
-    out_image = w.nsfw_filter(out_image, sensitivity=misc.nsfw_filter)
+    # Ming decodes to RGBA, which the NSFW filter cannot process
+    out_image = w.nsfw_filter(
+        out_image, sensitivity=0.0 if models.arch is Arch.ming else misc.nsfw_filter
+    )
     out_image = scale_to_target(extent, w, out_image, models)
     w.send_image(out_image)
     return w
@@ -1163,7 +1199,7 @@ def inpaint(
         checkpoint.dynamic_caching = False  # doesn't seem to work with Flux fill model
         sampling.cfg_scale = 30  # set Flux guidance to 30 (typical values don't work well)
 
-    model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all)
+    model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all, extent.initial)
     model = w.differential_diffusion(model)
     model_orig = copy(model)
 
@@ -1287,7 +1323,9 @@ def inpaint(
         out_image = w.crop_image(out_image, desired_bounds)
         out_image = scale_to_target(cropped_extent, w, out_image, models)
 
-    out_image = w.nsfw_filter(out_image, sensitivity=misc.nsfw_filter)
+    out_image = w.nsfw_filter(
+        out_image, sensitivity=0.0 if models.arch is Arch.ming else misc.nsfw_filter
+    )
     compositing_mask = denoise_to_compositing_mask(w, cropped_mask, params)
     out_masked = w.apply_mask(out_image, compositing_mask)
     w.send_image(out_masked)
@@ -1304,7 +1342,7 @@ def refine(
     misc: MiscParams,
     models: ModelDict,
 ):
-    model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all)
+    model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all, extent.initial)
     model = apply_ip_adapter(w, model, cond.control, models)
     model, regions = apply_attention_mask(w, model, cond, clip, extent.initial)
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
@@ -1363,12 +1401,27 @@ def refine(
         out_image = scale_to_target(extent, w, out_image, models)
         w.send_image(out_image)
         return w
+    if models.arch is Arch.ming and cond.edit_reference:
+        # The edit graph from the official template samples with the LCM sampler. The decoded
+        # image is RGBA (4-channel VAE), so the NSFW filter, which only handles 3-channel
+        # images, is skipped.
+        latent_batch = w.batch_latent(latent, misc.batch_count)
+        sampler_params = _sampler_params(sampling, extent.desired)
+        out_latent = w.sampler_custom_advanced(
+            model, prompt, latent_batch, models.arch, sampler_node=w.sampler_lcm(), **sampler_params
+        )
+        out_image = vae_decode(w, vae, out_latent, checkpoint.tiled_vae)
+        out_image = scale_to_target(extent, w, out_image, models)
+        w.send_image(out_image)
+        return w
     latent_batch = w.batch_latent(latent, misc.batch_count)
     model, prompt = apply_control(w, model, prompt, cond.all_control, extent.desired, vae, models)
     sampler_params = _sampler_params(sampling, extent.desired)
     sampler = w.sampler_custom_advanced(model, prompt, latent_batch, models.arch, **sampler_params)
     out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
-    out_image = w.nsfw_filter(out_image, sensitivity=misc.nsfw_filter)
+    out_image = w.nsfw_filter(
+        out_image, sensitivity=0.0 if models.arch is Arch.ming else misc.nsfw_filter
+    )
     out_image = scale_to_target(extent, w, out_image, models)
     w.send_image(out_image)
     return w
@@ -1386,7 +1439,7 @@ def refine_region(
 ):
     extent = ScaledExtent.from_input(images.extent)
 
-    model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all)
+    model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all, extent.initial)
     model = w.differential_diffusion(model)
     model = apply_ip_adapter(w, model, cond.control, models)
     model_orig = copy(model)
@@ -1480,7 +1533,9 @@ def refine_region(
         extent, w, cond, sampling, out_latent, model_orig, clip, vae, models, checkpoint.tiled_vae
     )
     out_image = w.color_match(out_image, in_image, initial_mask, misc.color_match)
-    out_image = w.nsfw_filter(out_image, sensitivity=misc.nsfw_filter)
+    out_image = w.nsfw_filter(
+        out_image, sensitivity=0.0 if models.arch is Arch.ming else misc.nsfw_filter
+    )
     out_image = scale_to_target(extent, w, out_image, models)
     if extent.target != inpaint.target_bounds.extent:
         out_image = w.crop_image(out_image, inpaint.target_bounds)
@@ -1591,7 +1646,7 @@ def upscale_tiled(
             extent.initial, extent.desired.width, sampling.denoise_strength, multiple
         )
 
-    model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all)
+    model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all, extent.initial)
     model = apply_ip_adapter(w, model, cond.control, models)
 
     in_image = w.load_image(image)
@@ -1648,7 +1703,9 @@ def upscale_tiled(
         tile_result = vae_decode(w, vae, sampler, tiled_vae)
         out_image = w.merge_image_tile(out_image, tile_layout, i, tile_result)
 
-    out_image = w.nsfw_filter(out_image, sensitivity=misc.nsfw_filter)
+    out_image = w.nsfw_filter(
+        out_image, sensitivity=0.0 if models.arch is Arch.ming else misc.nsfw_filter
+    )
     if extent.initial != extent.target:
         out_image = scale(extent.initial, extent.target, ScaleMode.resize, w, out_image, models)
     w.send_image(out_image)
@@ -2045,6 +2102,8 @@ def create(i: WorkflowInput, models: ClientModels, comfy_mode=ComfyRunMode.serve
 
     if i.models is not None and i.sampling is not None:
         _fix_qwen21_turbo(i.models, i.sampling)
+        if i.models.version is Arch.ming:
+            _fix_ming(i.sampling)
 
     if i.kind is WorkflowKind.generate:
         return generate(

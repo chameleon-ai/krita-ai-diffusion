@@ -24,4 +24,5 @@ default_checkpoint = {
     Arch.zimage: "z_image_turbo_fp8_e4m3fn.safetensors",
     Arch.anima: "anima-base-v1.0.safetensors",
     Arch.qwen2: "qwen_image_2.1_turbo_int8_convrot.safetensors",
+    Arch.ming: "ming_image_0.2_design_int8_convrot.safetensors",
 }

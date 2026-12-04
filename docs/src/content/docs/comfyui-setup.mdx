@@ -42,6 +42,7 @@ Models can be downloaded and placed manually, or via script ([see below](#downlo
 <LinkButton href="/models#downloading-models">Model list SDXL</LinkButton>
 <LinkButton href="/models?arch-flux2_4b=true&arch-sdxl=false&kind-checkpoint=true&set-optional=true#downloading-models">Model list Flux 2</LinkButton>
 <LinkButton href="/models?arch-zimage=true&arch-sdxl=false&kind-checkpoint=true&set-optional=true#downloading-models">Model list Z-Image</LinkButton>
+<LinkButton href="/models?arch-ming=true&arch-sdxl=false&kind-checkpoint=true&set-optional=true#downloading-models">Model list Ming Image</LinkButton>
 <LinkButton href="/models?arch-sdxl=false#downloading-models" variant="secondary">Model list (minimal)</LinkButton>
 
 ## Diffusion Model Checkpoints
@@ -72,6 +73,25 @@ use it with a custom server:
 The `flux2-vae.safetensors` file is the same VAE used by Flux 2, so you may already
 have it. Once the files are in place, the built-in _RMBG 3.0_ style recognizes the
 model and the "Edit" button produces a transparent cutout layer.
+
+## Ming Image 0.2
+[Ming Image 0.2 Design](https://huggingface.co/Comfy-Org/Ming-Image) is a general
+purpose generation and [edit model](/edit-models). It can generate images from a
+prompt as well as edit an existing image based on a text instruction. The model
+files are large (roughly 26 GB for the default set), so a server with a lot of
+VRAM (80 GB or more is recommended) is required. The files can be downloaded with
+the [download script](#download-script) (`--ming`) or placed manually:
+
+| File | ComfyUI folder |
+| --- | --- |
+| `ming_image_0.2_design_int8_convrot.safetensors` | `models/diffusion_models/` |
+| `ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors` | `models/text_encoders/` |
+| `ming_image_vae_bf16.safetensors` | `models/vae/` |
+
+Once the files are in place, the built-in _Ming Image 0.2_ style can be used for
+generation and editing. The VAE decodes a 4-channel (RGBA) image, so prompts can
+ask for a transparent background by including a phrase like
+`RGBA, 4-channel, transparent background`.
 
 ## Download Script
 Instead of downloading models manually you can use the

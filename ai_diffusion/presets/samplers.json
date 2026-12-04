@@ -131,6 +131,20 @@
         "minimum_steps": 4,
         "cfg": 1.0
     },
+    "Ming Image - Euler": {
+        "sampler": "euler",
+        "scheduler": "simple",
+        "steps": 12,
+        "minimum_steps": 4,
+        "cfg": 1.0
+    },
+    "Ming Image - LCM": {
+        "sampler": "euler",
+        "scheduler": "simple",
+        "steps": 12,
+        "minimum_steps": 4,
+        "cfg": 1.0
+    },
     "SenseNova - Turbo": {
         "sampler": "euler",
         "scheduler": "simple",

@@ -19,6 +19,7 @@ The plugin supports:
 * [Flux 1](#flux-1)
 * [Flux 2](#flux-2)
 * [Z-Image](#z-image)
+* [Ming Image 0.2](#ming-image-02)
 
 The following base models have limited support:
 * <ExternalLink href="https://github.com/Acly/krita-ai-diffusion/discussions/1176">Chroma</ExternalLink>
@@ -115,6 +116,15 @@ photographic content. It can produce a much wider variety of styles, but
 images are less consistent and generation time is much slower. You can
 [download it manually](https://huggingface.co/Comfy-Org/z_image/blob/main/split_files/diffusion_models/z_image_bf16.safetensors)
 if you want to experiment.
+
+### Ming Image 0.2
+
+Ming Image 0.2 is a general purpose generation and edit model which can both
+generate images from a prompt and edit an existing image from a text
+instruction (see [edit models](/edit-models)). The model files are large and
+require a server with a lot of VRAM. The VAE decodes a 4-channel (RGBA) image,
+so prompts can ask for a transparent background.
+See [ComfyUI setup](/comfyui-setup#ming-image-02) for the model files.
 
 ## Installation
 

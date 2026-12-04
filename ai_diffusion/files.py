@@ -404,6 +404,8 @@ def civitai_arch(base_model: str):
         return Arch.rmbg3
     if "sensenova" in name or "u1.6" in name:
         return Arch.sensenova
+    if "ming" in name:
+        return Arch.ming
     return next((arch for arch in Arch if arch.value.lower() == name), None)
 
 

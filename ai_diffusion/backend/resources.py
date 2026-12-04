@@ -95,6 +95,7 @@ class Arch(Enum):
     rmbg3 = "RMBG 3.0"
     sensenova = "SenseNova U1.6"
     moss = "Moss"
+    ming = "Ming Image 0.2"
 
     auto = "Automatic"
     all = "All"
@@ -150,6 +151,9 @@ class Arch(Enum):
             return Arch.sensenova
         if string == "moss-image":
             return Arch.moss
+        # Ming Image reports an unknown base model, so it is detected by filename.
+        if "ming_image_0.2_design" in filename and "layer" not in filename:
+            return Arch.ming
         return None
 
     @staticmethod
@@ -205,11 +209,11 @@ class Arch(Enum):
 
     @property
     def supports_cfg(self):
-        return self not in [Arch.flux, Arch.flux_k, Arch.rmbg3]
+        return self not in [Arch.flux, Arch.flux_k, Arch.rmbg3, Arch.ming]
 
     @property
     def supports_alpha(self):
-        return self in [Arch.qwen2, Arch.rmbg3]
+        return self in [Arch.qwen2, Arch.rmbg3, Arch.ming]
 
     @property
     def is_edit(self):  # edit models make changes to input images
@@ -217,7 +221,7 @@ class Arch(Enum):
 
     @property
     def supports_edit(self):  # includes text-to-image models that can also edit
-        return self.is_edit or self.is_flux2 or self is Arch.qwen2
+        return self.is_edit or self.is_flux2 or self is Arch.qwen2 or self is Arch.ming
 
     @property
     def is_sdxl_like(self):
@@ -271,6 +275,8 @@ class Arch(Enum):
                 return []  # CLIP is embedded in the full checkpoint
             case Arch.moss:
                 return ["qwen_35_9b"]
+            case Arch.ming:
+                return ["ming_image_0.2_ling_mini_2.0"]
             case _:
                 raise ValueError(f"Unsupported architecture: {self}")
 
@@ -298,6 +304,7 @@ class Arch(Enum):
             Arch.rmbg3,
             Arch.sensenova,
             Arch.moss,
+            Arch.ming,
         ]
 
 
@@ -856,6 +863,10 @@ search_paths: dict[str, list[str]] = {
         "qwen3.5_9b_qwen_image_2.1_pe_t2i"
     ],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_35_9b"): ["qwen35_9b", "qwen3.5_9b", "qwen3.5-9b", "qwen35-9b"],
+    # Ming Image 0.2 uses its own Ling Mini 2.0 text encoder (a Qwen-style VLM, loaded as "qwen_image" CLIP).
+    resource_id(ResourceKind.text_encoder, Arch.all, "ming_image_0.2_ling_mini_2.0"): [
+        "ming_image_0.2_ling_mini_2.0_int8_convrot", "ming_image_0.2_ling_mini"
+    ],
     resource_id(ResourceKind.vae, Arch.sd15, "default"): ["vae-ft-mse-840000-ema"],
     resource_id(ResourceKind.vae, Arch.sdxl, "default"): ["sdxl_vae"],
     resource_id(ResourceKind.vae, Arch.illu, "default"): ["sdxl_vae"],
@@ -876,6 +887,8 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.vae, Arch.krea2, "default"): ["qwen_image"],
     resource_id(ResourceKind.vae, Arch.rmbg3, "default"): ["flux2-vae"],
     resource_id(ResourceKind.vae, Arch.moss, "default"): ["flux2"],
+    # 4-channel RGBA VAE, specific to Ming Image 0.2 (keep it distinct from the generic Qwen VAE search).
+    resource_id(ResourceKind.vae, Arch.ming, "default"): ["ming_image_vae"],
 }
 # fmt: on
 
@@ -919,6 +932,8 @@ required_resource_ids = {
     ResourceId(ResourceKind.vae, Arch.rmbg3, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.moss, "qwen_35_9b"),
     ResourceId(ResourceKind.vae, Arch.moss, "default"),
+    ResourceId(ResourceKind.text_encoder, Arch.ming, "ming_image_0.2_ling_mini_2.0"),
+    ResourceId(ResourceKind.vae, Arch.ming, "default"),
 }
 
 recommended_resource_ids = [

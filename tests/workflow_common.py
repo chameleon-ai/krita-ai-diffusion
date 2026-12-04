@@ -92,6 +92,10 @@ def default_style(client: Client, arch=Arch.sd15):
         style.sampler = "Flux - Euler simple"
         style.cfg_scale = 3.5
         style.sampler_steps = 20
+    if arch is Arch.ming:
+        style.sampler = "Ming Image - Euler"
+        style.cfg_scale = 1.0
+        style.sampler_steps = 12
     return style
 
 

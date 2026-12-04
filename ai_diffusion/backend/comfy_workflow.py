@@ -350,6 +350,7 @@ class ComfyWorkflow:
         cfg=7.0,
         seed=-1,
         extent: Extent | None = None,
+        sampler_node: Output | None = None,
     ):
         self.sample_count += steps - start_at_step
 
@@ -365,12 +366,13 @@ class ComfyWorkflow:
         if start_at_step > 0:
             _, sigmas = self.split_sigmas(sigmas, start_at_step)
 
+        sampler_output = sampler_node if sampler_node is not None else self.sampler_select(sampler)
         return self.add(
             "SamplerCustomAdvanced",
             output_count=2,
             noise=self.random_noise(seed),
             guider=guider,
-            sampler=self.sampler_select(sampler),
+            sampler=sampler_output,
             sigmas=sigmas,
             latent_image=latent_image,
         )[1]
@@ -497,6 +499,15 @@ class ComfyWorkflow:
                 sampler_name=sampler_name,
             )
 
+    def sampler_lcm(self, s_noise=1.02, s_noise_end=1, noise_clip_std=0):
+        return self.add_cached(
+            "SamplerLCM",
+            output_count=1,
+            s_noise=s_noise,
+            s_noise_end=s_noise_end,
+            noise_clip_std=noise_clip_std,
+        )
+
     def differential_diffusion(self, model: Output):
         return self.add("DifferentialDiffusion", 1, model=model)
 
@@ -505,6 +516,21 @@ class ComfyWorkflow:
 
     def model_sampling_sd3(self, model: Output, shift=3.0):
         return self.add("ModelSamplingSD3", 1, model=model, shift=shift)
+
+    def model_sampling_flux(self, model: Output, extent: Extent, max_shift=1.15, base_shift=0.5):
+        # Resolution-dependent shift schedule from the official Ming Image 0.2 template
+        return self.add(
+            "ModelSamplingFlux",
+            1,
+            model=model,
+            max_shift=max_shift,
+            base_shift=base_shift,
+            width=extent.width,
+            height=extent.height,
+        )
+
+    def model_attention_backend(self, model: Output, attention="pytorch attention"):
+        return self.add("ModelAttentionBackend", 1, model=model, attention=attention)
 
     def rescale_cfg(self, model: Output, multiplier=0.7):
         return self.add("RescaleCFG", 1, model=model, multiplier=multiplier)
@@ -725,6 +751,25 @@ class ComfyWorkflow:
             args[f"images.image_{i + 1}"] = image
         positive, negative, _ = self.add("TextEncodeQwenImage21", 3, **args)
         return ConditioningOutput(positive, negative)
+
+    def text_encode_ming_image_edit(
+        self,
+        clip: Output,
+        prompt: str | Output,
+        images: list[Output],
+        vae: Output | None,
+    ):
+        # Single conditioning output (no negative prompt); reference images are appended
+        # to the prompt via the CLIP vision tower and VAE-encoded latents.
+        assert len(images) <= 8, "Ming Image 0.2 supports a maximum of 8 reference images"
+        args: dict[str, Any] = {
+            "clip": clip,
+            "prompt": prompt,
+            "vae": vae,
+        }
+        for i, image in enumerate(images):
+            args[f"images.image_{i + 1}"] = image
+        return self.add("TextEncodeMingImageEdit", 1, **args)
 
     def text_generate(
         self,

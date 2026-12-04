@@ -28,7 +28,7 @@ from ai_diffusion.backend.comfy_workflow import ComfyWorkflow
 from ai_diffusion.backend.resources import ControlMode, ResourceKind, resource_id
 from ai_diffusion.backend.workflow import detect_inpaint
 from ai_diffusion.files import File, FileCollection, FileFormat, FileLibrary, FileSource
-from ai_diffusion.image import Bounds, Extent, Image, ImageCollection, Mask
+from ai_diffusion.image import Bounds, Extent, Image, Mask
 from ai_diffusion.pose import Pose
 from ai_diffusion.settings import PerformanceSettings
 from ai_diffusion.style import Arch, Style
@@ -39,8 +39,10 @@ from .workflow_common import client as client  # noqa: PLC0414
 from .workflow_common import (
     create,
     default_perf,
+    default_seed,
     default_style,
     dump_workflow,
+    files,
     receive_images,
     run_and_save,
 )
@@ -410,6 +412,140 @@ def test_qwen21_remove_background_region_workflow():
     assert crop["inputs"]["height"] == bounds.height
     save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
     assert save["inputs"]["images"] == [crop_id, 0]
+
+
+def ming_models():
+    models = ClientModels()
+    models.checkpoints = {
+        "ming_image_0.2_design_int8_convrot.safetensors": CheckpointInfo(
+            "ming_image_0.2_design_int8_convrot.safetensors", Arch.ming, FileFormat.diffusion
+        )
+    }
+    models.resources["text_encoder-ming_image_0.2_ling_mini_2.0-all"] = (
+        "ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors"
+    )
+    models.resources["vae-default-ming"] = "ming_image_vae_bf16.safetensors"
+    return models
+
+
+def test_ming_t2i_workflow():
+    w = ComfyWorkflow()
+    models = ming_models()
+
+    extent = workflow.ScaledExtent.no_scaling(Extent(1024, 1024))
+    checkpoint = CheckpointInput("ming_image_0.2_design_int8_convrot.safetensors", Arch.ming)
+    sampling = SamplingInput("euler", "simple", 1.0, 12, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("a cute robot"), sampling)
+    # A non-zero NSFW sensitivity would be applied on the normal path, but the RGBA
+    # output of the Ming VAE cannot be filtered.
+    misc = workflow.MiscParams(1, 0.0, 0.5)
+
+    workflow.generate(w, checkpoint, extent, cond, sampling, misc, models.for_arch(Arch.ming))
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "ModelAttentionBackend",
+        "ModelSamplingFlux",
+        "CLIPTextEncode",
+        "BasicGuider",  # no CFG, so no CFGGuider
+        "BasicScheduler",
+        "KSamplerSelect",
+        "EmptyLatentImage",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    assert "CFGGuider" not in types
+    assert "SamplerLCM" not in types  # t2i uses a plain sampler
+    assert "ETN_NSFWFilter" not in types
+
+    unet = next(n for n in nodes.values() if n["class_type"] == "UNETLoader")
+    assert unet["inputs"]["unet_name"] == "ming_image_0.2_design_int8_convrot.safetensors"
+    clip = next(n for n in nodes.values() if n["class_type"] == "CLIPLoader")
+    assert clip["inputs"]["type"] == "qwen_image"
+    assert clip["inputs"]["clip_name"] == "ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors"
+    vae = next(n for n in nodes.values() if n["class_type"] == "VAELoader")
+    assert vae["inputs"]["vae_name"] == "ming_image_vae_bf16.safetensors"
+
+    # Model patches from the official template: attention backend, then flux shift schedule
+    attention = next(n for n in nodes.values() if n["class_type"] == "ModelAttentionBackend")
+    assert attention["inputs"]["attention"] == "pytorch attention"
+    assert attention["inputs"]["model"] == [
+        next(k for k, n in nodes.items() if n["class_type"] == "UNETLoader"),
+        0,
+    ]
+    flux_sampling = next(n for n in nodes.values() if n["class_type"] == "ModelSamplingFlux")
+    assert flux_sampling["inputs"]["max_shift"] == pytest.approx(1.15)
+    assert flux_sampling["inputs"]["base_shift"] == pytest.approx(0.5)
+    assert flux_sampling["inputs"]["width"] == 1024
+    assert flux_sampling["inputs"]["height"] == 1024
+
+    scheduler = next(n for n in nodes.values() if n["class_type"] == "BasicScheduler")
+    assert scheduler["inputs"]["scheduler"] == "simple"
+    assert scheduler["inputs"]["steps"] == 12
+    sampler = next(n for n in nodes.values() if n["class_type"] == "KSamplerSelect")
+    assert sampler["inputs"]["sampler_name"] == "euler"
+    latent = next(n for n in nodes.values() if n["class_type"] == "EmptyLatentImage")
+    assert latent["inputs"] == {"width": 1024, "height": 1024, "batch_size": 1}
+    assert "TextEncodeMingImageEdit" not in types
+
+
+def test_ming_edit_workflow():
+    w = ComfyWorkflow()
+    models = ming_models()
+
+    image = Image.create(Extent(512, 512))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("ming_image_0.2_design_int8_convrot.safetensors", Arch.ming)
+    sampling = SamplingInput("euler", "simple", 1.0, 12, 0, default_seed)
+    cond = workflow.Conditioning.from_input(
+        ConditioningInput("make it night", edit_reference=True), sampling
+    )
+    misc = workflow.MiscParams(1, 0.0, 0.5)
+
+    workflow.refine(w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.ming))
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "ModelAttentionBackend",
+        "ModelSamplingFlux",
+        "TextEncodeMingImageEdit",
+        "VAEEncode",
+        "BasicGuider",  # single conditioning, so no CFGGuider
+        "BasicScheduler",
+        "SamplerLCM",  # the edit graph samples with the LCM sampler
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    assert "CFGGuider" not in types
+    assert "CLIPTextEncode" not in types  # the reference encode replaces plain text encode
+    assert "EmptyLatentImage" not in types  # the source image is VAE-encoded as the latent
+    assert "ETN_NSFWFilter" not in types
+
+    clip = next(n for n in nodes.values() if n["class_type"] == "CLIPLoader")
+    assert clip["inputs"]["type"] == "qwen_image"
+    assert clip["inputs"]["clip_name"] == "ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors"
+    vae = next(n for n in nodes.values() if n["class_type"] == "VAELoader")
+    assert vae["inputs"]["vae_name"] == "ming_image_vae_bf16.safetensors"
+
+    encode = next(n for n in nodes.values() if n["class_type"] == "TextEncodeMingImageEdit")
+    assert encode["inputs"]["prompt"] == "make it night"
+    assert "images.image_1" in encode["inputs"]
+
+    sampler = next(n for n in nodes.values() if n["class_type"] == "SamplerLCM")
+    assert sampler["inputs"] == {"s_noise": 1.02, "s_noise_end": 1, "noise_clip_std": 0}
+    scheduler = next(n for n in nodes.values() if n["class_type"] == "BasicScheduler")
+    assert scheduler["inputs"]["scheduler"] == "simple"
+    assert scheduler["inputs"]["steps"] == 12
 
 
 def test_sensenova_edit_workflow():

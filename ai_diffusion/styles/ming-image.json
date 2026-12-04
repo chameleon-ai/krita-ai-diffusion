@@ -1,0 +1,25 @@
+{
+    "name": "Ming Image 0.2",
+    "version": 2,
+    "architecture": "ming",
+    "checkpoints": [
+        "ming_image_0.2_design_int8_convrot.safetensors",
+        "ming_image_0.2_design_bf16.safetensors"
+    ],
+    "loras": [],
+    "style_prompt": "",
+    "negative_prompt": "",
+    "vae": "Checkpoint Default",
+    "clip_skip": 0,
+    "v_prediction_zsnr": false,
+    "rescale_cfg": 0,
+    "self_attention_guidance": false,
+    "preferred_resolution": 0,
+    "linked_edit_style": "",
+    "sampler": "Ming Image - Euler",
+    "sampler_steps": 12,
+    "cfg_scale": 1.0,
+    "live_sampler": "Ming Image - Euler",
+    "live_sampler_steps": 12,
+    "live_cfg_scale": 1.0
+}
