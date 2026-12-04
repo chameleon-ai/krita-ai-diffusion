@@ -7,6 +7,7 @@ from PyQt6.QtCore import QByteArray, QPoint, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QAbstractSlider, QScrollArea
 
+from ai_diffusion.backend.client import CheckpointInfo
 from ai_diffusion.backend.resources import Arch, ControlMode
 from ai_diffusion.backend.workflow import InpaintMode
 from ai_diffusion.document import KritaDocument
@@ -106,6 +107,22 @@ async def test_generate_button_label(workflows_dir: Path):
         assert all(not action.isEnabled() for action in mode_actions[1:-2])
         assert not mode_actions[-2].isEnabled()
 
+        # -- 1b. RMBG 3.0 is a dedicated background removal model, so it always
+        #    shows the Remove Background category, not Edit --
+        client.models.checkpoints["rmbg3_int8_convrot.safetensors"] = CheckpointInfo(
+            "rmbg3_int8_convrot.safetensors", Arch.rmbg3
+        )
+        model.active_style = _make_style("rmbg3_int8_convrot.safetensors")
+        assert widget.generate_button.operation == "Remove Background"
+        assert widget.mode_button.text() == "Remove Background"
+        assert widget.mode_button.size() == mode_button_size
+        assert mode_actions[-2].isEnabled()  # Remove Background is the fixed category
+        assert not mode_actions[0].isEnabled()  # Generate would switch to another model
+        assert not mode_actions[-1].isEnabled()  # Edit is not selectable
+        model.active_style = _make_style()
+        assert widget.mode_button.text() == "Generate"
+        assert not mode_actions[-2].isEnabled()
+
         # -- 2. create a selection → "Fill" --
         w, h = krita_doc.width() // 2, krita_doc.height() // 2
         x, y = krita_doc.width() // 4, krita_doc.height() // 4
@@ -131,6 +148,20 @@ async def test_generate_button_label(workflows_dir: Path):
         assert widget.mode_button.text() == "Add Content"
         assert widget.mode_button.size() == mode_button_size
         widget.change_inpaint_mode(InpaintMode.automatic, False)
+
+        # RMBG 3.0 with a selection: only Remove Background is selectable,
+        # since the other options would switch to the generation model
+        model.active_style = _make_style("rmbg3_int8_convrot.safetensors")
+        assert widget.generate_button.operation == "Remove Background"
+        assert not mode_actions[0].isEnabled()
+        assert all(not action.isEnabled() for action in mode_actions[1:-2])
+        assert mode_actions[-2].isEnabled()
+        assert not mode_actions[-1].isEnabled()
+        model.active_style = _make_style()
+        assert widget.generate_button.operation == "Fill"
+        assert mode_actions[0].isEnabled()
+        assert all(action.isEnabled() for action in mode_actions[1:-2])
+        assert not mode_actions[-2].isEnabled()
 
         # -- 3. remove selection, lower strength → "Refine" --
         krita_doc.setSelection(None)

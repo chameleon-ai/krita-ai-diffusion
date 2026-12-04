@@ -324,8 +324,12 @@ class GenerationWidget(QWidget):
             and self.model.document.selection_bounds is not None
         )
         is_remove_bg = (
-            self.model.inpaint.mode is InpaintMode.remove_background
-            and self.model.arch is Arch.qwen2
+            # RMBG 3.0 is a dedicated background removal model, always in this category
+            self.model.arch is Arch.rmbg3
+            or (
+                self.model.inpaint.mode is InpaintMode.remove_background
+                and self.model.arch is Arch.qwen2
+            )
         )
         if not has_selection and not is_region_only:
             if is_edit:
@@ -369,12 +373,18 @@ class GenerationWidget(QWidget):
         self.generate_button.operation = text
         self.generate_button.setIcon(theme.icon(icon))
 
-        can_use_inpaint_mode = has_selection and is_one(self.model.strength)
+        is_rmbg3 = self.model.arch is Arch.rmbg3
+        can_use_inpaint_mode = has_selection and is_one(self.model.strength) and not is_rmbg3
         actions = self.inpaint_menu.actions()
+        # RMBG 3.0 is dedicated to background removal; the other options would
+        # switch the document back to the generation model
+        actions[0].setEnabled(not is_rmbg3)
         for action in actions[1:-2]:
             action.setEnabled(can_use_inpaint_mode)
-        actions[-2].setEnabled(self.model.arch is Arch.qwen2)
-        actions[-1].setEnabled(self.model.can_edit)
+        # "Remove Background" is selectable on Qwen 2.1 (as a mode) and RMBG 3.0
+        # (its fixed category); "Edit" is not selectable for RMBG 3.0
+        actions[-2].setEnabled(self.model.arch is Arch.qwen2 or is_rmbg3)
+        actions[-1].setEnabled(self.model.can_edit and not is_rmbg3)
 
         mode_text = _("Generate")
         mode_icon = "workspace-generation"
