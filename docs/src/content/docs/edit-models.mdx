@@ -121,8 +121,13 @@ you can still adjust both layers afterwards.
 
 A few things are different from the other edit models:
 
-* **The prompt is ignored.** RMBG 3.0 always renders an alpha matte using a fixed
-  internal instruction. Whatever you type in the prompt field has no effect (yet).
+* **The Edit prompt is a subject note.** By default RMBG 3.0 renders the matte
+  using a fixed instruction. If you type something in the prompt field, a vision
+  LLM rewrites the instruction to describe that subject or material — for example
+  "a glass vase" or "the woman in a sheer dress". This mainly influences which
+  parts are treated as opaque vs. see-through; it is not a precise object selector.
+  The text encoder is loaded a second time while a note is used, so expect higher
+  VRAM usage for that edit.
 * **It is edit-only.** There is no "Generate" mode for this model.
 * **Local server only.** The RMBG 3.0 weights are licensed under
   [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
