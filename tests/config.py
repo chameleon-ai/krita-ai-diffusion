@@ -25,6 +25,7 @@ default_checkpoint = {
     Arch.anima: "anima-base-v1.0.safetensors",
     Arch.qwen2: "qwen_image_2.1_turbo_int8_convrot.safetensors",
     Arch.ming: "ming_image_0.2_design_int8_convrot.safetensors",
+    Arch.moss_e: "moss_image_sft_int8_convrot.safetensors",
     Arch.mage: "mage_flow_int8_convrot.safetensors",
     Arch.mage_e: "mage_flow_edit_int8_convrot.safetensors",
 }

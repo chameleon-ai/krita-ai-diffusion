@@ -102,7 +102,7 @@ def checkpoint_icon(arch: Arch, format: FileFormat | None = None, client: Client
         return icon("sd-version-rmbg3")
     elif arch is Arch.sensenova:
         return icon("sd-version-sensenova")
-    elif arch is Arch.moss:
+    elif arch in (Arch.moss, Arch.moss_e):
         return icon("sd-version-moss")
     elif arch is Arch.ming:
         return icon("sd-version-ming")

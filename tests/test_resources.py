@@ -37,6 +37,17 @@ def test_json_no_duplicates():
             all_ids.update(ids)
 
 
+def test_moss_arch_detection():
+    # Some ComfyUI builds report MOSS checkpoints with base_model "unknown".
+    assert Arch.from_string("moss-image") is Arch.moss
+    assert Arch.from_string("unknown", "eps", "moss_image_sft_bf16.safetensors") is Arch.moss
+    assert (
+        Arch.from_string("unknown", "eps", "moss_image_sft_int8_convrot.safetensors") is Arch.moss
+    )
+    assert Arch.from_checkpoint_name("moss_image_sft_bf16.safetensors") is Arch.moss
+    assert Arch.from_string("unknown", "eps", "other_model.safetensors") is None
+
+
 def test_same_name_same_model():
     for m in res.all_models(include_deprecated=True):
         for o in res.all_models(include_deprecated=True):
@@ -58,6 +69,7 @@ def test_resource_ids_exist():
             Arch.ernie,
             Arch.krea2,
             Arch.moss,
+            Arch.moss_e,
         ):
             continue  # no model downloads yet
         model = res.find_resource(resource_id)

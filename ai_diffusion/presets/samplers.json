@@ -48,6 +48,13 @@
         "minimum_steps": 4,
         "cfg": 2.5
     },
+    "MOSS Image - Edit": {
+        "sampler": "euler",
+        "scheduler": "normal",
+        "steps": 30,
+        "minimum_steps": 4,
+        "cfg": 4.0
+    },
     "Turbo/Lightning Merge - DPM++ SDE": {
         "sampler": "dpmpp_sde_gpu",
         "scheduler": "karras",

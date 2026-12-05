@@ -374,19 +374,19 @@ class GenerationWidget(QWidget):
         self.generate_button.setIcon(theme.icon(icon))
 
         is_rmbg3 = self.model.arch is Arch.rmbg3
-        # Mage-Flow has separate T2I and Edit weights. The other mode would switch
-        # to an unrelated style, so only the mode matching the active style is offered.
-        is_mage_edit = self.model.arch is Arch.mage_e
+        # Mage-Flow and MOSS Image Edit are dedicated edit styles with no T2I mode,
+        # so only the mode matching the active style is offered.
+        is_edit_only = self.model.arch in (Arch.mage_e, Arch.moss_e)
         is_mage_generate = self.model.arch is Arch.mage
         can_use_inpaint_mode = has_selection and is_one(self.model.strength) and not is_rmbg3
         actions = self.inpaint_menu.actions()
-        # RMBG 3.0 is dedicated to background removal; Mage-Flow Edit has no T2I mode.
-        actions[0].setEnabled(not is_rmbg3 and not is_mage_edit)
+        # RMBG 3.0 is dedicated to background removal; edit-only styles have no T2I mode.
+        actions[0].setEnabled(not is_rmbg3 and not is_edit_only)
         for action in actions[1:-2]:
             action.setEnabled(can_use_inpaint_mode)
         # "Remove Background" is selectable on Qwen 2.1 and Ming Image (as a mode) and
         # RMBG 3.0 (its fixed category); "Edit" is not selectable for RMBG 3.0 or
-        # Mage-Flow (T2I), which have no edit counterpart to switch to.
+        # T2I-only styles, which have no edit counterpart to switch to.
         actions[-2].setEnabled(self.model.arch in (Arch.qwen2, Arch.ming) or is_rmbg3)
         actions[-1].setEnabled(self.model.can_edit and not is_rmbg3 and not is_mage_generate)
 
@@ -412,10 +412,10 @@ class GenerationWidget(QWidget):
         self.region_prompt.set_focus_color(QColor(color).lighter(115).name())
         self.mode_button.setText(mode_text)
         self.mode_button.setIcon(theme.icon(mode_icon, dark=False))
-        # Mage-Flow styles are locked to their mode; toggling would switch to an
-        # unrelated style, so the button is only a mode indicator for them.
+        # Mage-Flow and MOSS Image Edit styles are locked to their mode; toggling
+        # would switch to an unrelated style, so the button is only a mode indicator.
         self.mode_button.setEnabled(
-            self.model.can_toggle_edit and not is_mage_edit and not is_mage_generate
+            self.model.can_toggle_edit and not is_edit_only and not is_mage_generate
         )
         for button, corners, padding in (
             (self.mode_button, "border-top-left-radius: 3px;", "2px 5px"),

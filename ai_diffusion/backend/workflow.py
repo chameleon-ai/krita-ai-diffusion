@@ -76,6 +76,9 @@ _ming_remove_background_prompt = (
 )
 _ming_remove_background_error = _("Remove Background requires a source image")
 
+# Module-level because `_` is shadowed inside encode_prompt.
+_moss_edit_error = _("MOSS Image Edit requires a source image")
+
 # The auto_prompt branch of the official template: when the user provides a subject note,
 # a vision LLM rewrites the matte instruction. Only used when the Edit prompt is non-empty.
 _rmbg3_system_prompt = """You are the prompt writer for an image matting model (RMBG 3.0). You receive a photo and, optionally, a short note from the user about what the subject is or what material it is made of.
@@ -203,6 +206,13 @@ def _fix_mage_turbo(checkpoint: CheckpointInput, sampling: SamplingInput):
         sampling.total_steps = 4
 
 
+def apply_moss_edit_patches(w: ComfyWorkflow, model: Output, arch: Arch, cond: Conditioning):
+    if arch is Arch.moss_e and cond.edit_reference:
+        # Skip layer guidance on layer 22 is part of the official edit template
+        return w.skip_layer_guidance_dit_simple(model, single_layers="22")
+    return model
+
+
 def load_checkpoint_with_lora(
     w: ComfyWorkflow,
     checkpoint: CheckpointInput,
@@ -265,7 +275,7 @@ def load_checkpoint_with_lora(
                 clip = w.load_clip(te["qwen3vl_4b"], type="fibo2")
             case Arch.qwen2:
                 clip = w.load_clip(te["qwen_3vl_8b"], type="qwen_image")
-            case Arch.moss:
+            case Arch.moss | Arch.moss_e:
                 clip = w.load_clip(te["qwen_35_9b"], type="moss_image")
             case Arch.ming:
                 clip = w.load_clip(te["ming_image_0.2_ling_mini_2.0"], type="qwen_image")
@@ -289,7 +299,10 @@ def load_checkpoint_with_lora(
         model = w.easy_cache(model, arch)
 
     for lora in checkpoint.loras:
-        if arch is Arch.sensenova:  # turbo LoRA is model-only
+        model_only = arch is Arch.sensenova or (
+            arch is Arch.moss_e and "moss_image_edit_lora" in lora.name.lower()
+        )
+        if model_only:
             model = w.load_lora_model(model, lora.name, lora.strength)
         else:
             model, clip = w.load_lora(model, clip, lora.name, lora.strength, lora.strength)
@@ -756,6 +769,18 @@ def encode_prompt(
             clip.model, vae, refs, positive, negative, extent.width, extent.height
         )
         return prompt, None
+    if arch is Arch.moss_e and cond.edit_reference:
+        # The edit LoRA redraws the frame from the source image, which is attached as a
+        # reference to both conditioning branches instead of being encoded as a latent.
+        if image is None:
+            raise ValueError(_moss_edit_error)
+        positive = cond.positive.prepare(w, cond.style_prompt)
+        pos = w.text_encode_moss_image_edit(clip.model, vae, image, positive)
+        neg = pos
+        if cond.negative:
+            negative = cond.negative.prepare(w)
+            neg = w.text_encode_moss_image_edit(clip.model, vae, image, negative)
+        return ConditioningOutput(pos, neg), None
     ref_images = [image] if cond.edit_reference and image is not None else []
     ref_images += [c.image.load(w) for c in cond.all_control if c.mode.is_ip_adapter]
 
@@ -1415,6 +1440,7 @@ def refine(
     models: ModelDict,
 ):
     model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all, extent.initial)
+    model = apply_moss_edit_patches(w, model, models.arch, cond)
     model = apply_ip_adapter(w, model, cond.control, models)
     model, regions = apply_attention_mask(w, model, cond, clip, extent.initial)
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
@@ -1438,7 +1464,9 @@ def refine(
         pe_names=pe_names,
         extent=extent.initial,
     )
-    if models.arch in (Arch.sensenova, Arch.mage_e):
+    if models.arch in (Arch.sensenova, Arch.mage_e) or (
+        models.arch is Arch.moss_e and cond.edit_reference
+    ):
         # The edit model regenerates the full output from an empty latent; the source
         # image is only used as a reference (attached by the encode node), not as pixels.
         latent = w.empty_latent_image(extent.initial, models.arch)
@@ -1533,6 +1561,7 @@ def refine_region(
     extent = ScaledExtent.from_input(images.extent)
 
     model, clip, vae = load_checkpoint_with_lora(w, checkpoint, models.all, extent.initial)
+    model = apply_moss_edit_patches(w, model, models.arch, cond)
     model = w.differential_diffusion(model)
     model = apply_ip_adapter(w, model, cond.control, models)
     model_orig = copy(model)
@@ -1644,7 +1673,9 @@ def refine_region(
         inpaint_patch = w.load_fooocus_inpaint(**models.fooocus_inpaint)
         inpaint_model = w.apply_fooocus_inpaint(model, inpaint_patch, latent_inpaint)
     else:
-        if models.arch in (Arch.sensenova, Arch.mage_e):  # selection is only a compositing boundary
+        if models.arch in (Arch.sensenova, Arch.mage_e) or (
+            models.arch is Arch.moss_e and cond.edit_reference
+        ):  # selection is only a compositing boundary
             latent = w.empty_latent_image(extent.initial, models.arch)
         else:
             latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)

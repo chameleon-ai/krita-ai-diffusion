@@ -532,6 +532,18 @@ class ComfyWorkflow:
     def model_attention_backend(self, model: Output, attention="pytorch attention"):
         return self.add("ModelAttentionBackend", 1, model=model, attention=attention)
 
+    def skip_layer_guidance_dit_simple(self, model: Output, single_layers: str):
+        # Layer 22 for the whole schedule is what the MOSS-Image edit LoRA was trained with
+        return self.add(
+            "SkipLayerGuidanceDiTSimple",
+            1,
+            model=model,
+            double_layers="",
+            single_layers=single_layers,
+            start_percent=0.0,
+            end_percent=1.0,
+        )
+
     def rescale_cfg(self, model: Output, multiplier=0.7):
         return self.add("RescaleCFG", 1, model=model, multiplier=multiplier)
 
@@ -632,8 +644,8 @@ class ComfyWorkflow:
             return self.empty_hidream_latent_image(extent, batch_size)
         if arch.is_flux_like or arch.is_qwen_like or arch in (Arch.sd3, Arch.chroma, Arch.zimage):
             return self.add("EmptySD3LatentImage", 1, width=w, height=h, batch_size=batch_size)
-        if arch.is_flux2 or arch is Arch.ernie or arch in (Arch.mage, Arch.mage_e):
-            # Mage-Flow uses the same 128-channel, 16x latent format as Flux 2
+        if arch.is_flux2 or arch in (Arch.ernie, Arch.moss_e, Arch.mage, Arch.mage_e):
+            # Moss edit, Mage-Flow and Ernie use the same 128-channel, 16x latent format as Flux 2
             return self.add("EmptyFlux2LatentImage", 1, width=w, height=h, batch_size=batch_size)
         else:
             return self.add("EmptyLatentImage", 1, width=w, height=h, batch_size=batch_size)
@@ -771,6 +783,22 @@ class ComfyWorkflow:
         for i, image in enumerate(images):
             args[f"images.image_{i + 1}"] = image
         return self.add("TextEncodeMingImageEdit", 1, **args)
+
+    def text_encode_moss_image_edit(
+        self, clip: Output, vae: Output, image: Output, prompt: str | Output
+    ):
+        # The node consumes references at the size they arrive, so callers must scale
+        # the image to the output extent before passing it in. Use a second instance
+        # with the same image for the negative conditioning.
+        args: dict[str, Any] = {
+            "clip": clip,
+            "vae": vae,
+            "prompt": prompt,
+            "edit_format": "Moss-Image-Edit",
+            "image_strength": 1.0,
+            "images.image_0": image,
+        }
+        return self.add("TextEncodeMOSSImageEdit", 1, **args)
 
     def text_encode_mage_flow(
         self,

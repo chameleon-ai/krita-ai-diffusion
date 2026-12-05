@@ -657,6 +657,8 @@ class ComfyClient(Client):
         has_checkpoint = any(cp.arch is sdver for cp in models.checkpoints.values())
         if not has_checkpoint and sdver is Arch.illu:  # Illu checkpoints are detected as SDXL
             has_checkpoint = any(cp.arch is Arch.sdxl for cp in models.checkpoints.values())
+        if not has_checkpoint and sdver is Arch.moss_e:  # edit uses the Moss checkpoints
+            has_checkpoint = any(cp.arch is Arch.moss for cp in models.checkpoints.values())
         if not has_checkpoint:
             missing.append(ResourceId(ResourceKind.checkpoint, sdver, "model"))
         if len(missing) > 0:

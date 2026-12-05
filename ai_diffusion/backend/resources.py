@@ -95,6 +95,7 @@ class Arch(Enum):
     rmbg3 = "RMBG 3.0"
     sensenova = "SenseNova U1.6"
     moss = "Moss"
+    moss_e = "Moss Image Edit"
     ming = "Ming Image 0.2"
     mage = "Mage-Flow"
     mage_e = "Mage-Flow Edit"
@@ -151,7 +152,8 @@ class Arch(Enum):
         # SenseNova U1.6 reports an unknown base model, so it is detected by filename.
         if string in {"sensenova", "sensenova_u15", "sensenova-u1.6"} or "sensenova" in filename:
             return Arch.sensenova
-        if string == "moss-image":
+        # Some ComfyUI builds report MOSS checkpoints as "unknown" base model
+        if string == "moss-image" or "moss_image" in filename or "moss-image" in filename:
             return Arch.moss
         # Ming Image reports an unknown base model, so it is detected by filename.
         if "ming_image_0.2_design" in filename and "layer" not in filename:
@@ -165,6 +167,8 @@ class Arch(Enum):
 
     @staticmethod
     def from_checkpoint_name(checkpoint: str):
+        if "moss_image" in checkpoint.lower():
+            return Arch.moss
         if Arch.sdxl.matches(checkpoint):
             return Arch.sdxl
         return Arch.sd15
@@ -182,6 +186,7 @@ class Arch(Enum):
             or (a.is_sdxl_like and b.is_sdxl_like)
             or (a.is_flux_like and b.is_flux_like)
             or (a.is_qwen_like and b.is_qwen_like)
+            or (a in (Arch.moss, Arch.moss_e) and b in (Arch.moss, Arch.moss_e))
         )
 
     def matches(self, checkpoint: str):
@@ -230,6 +235,7 @@ class Arch(Enum):
             Arch.qwen_e_p,
             Arch.rmbg3,
             Arch.sensenova,
+            Arch.moss_e,
             Arch.mage_e,
         ]
 
@@ -287,7 +293,7 @@ class Arch(Enum):
                 return ["qwen3vl_4b"]
             case Arch.sensenova:
                 return []  # CLIP is embedded in the full checkpoint
-            case Arch.moss:
+            case Arch.moss | Arch.moss_e:
                 return ["qwen_35_9b"]
             case Arch.ming:
                 return ["ming_image_0.2_ling_mini_2.0"]
@@ -320,6 +326,7 @@ class Arch(Enum):
             Arch.rmbg3,
             Arch.sensenova,
             Arch.moss,
+            Arch.moss_e,
             Arch.ming,
             Arch.mage,
             Arch.mage_e,
@@ -847,6 +854,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.lora, Arch.flux_k, "turbo"): ["flux.1-turbo"],
     resource_id(ResourceKind.lora, Arch.anima, "turbo"): ["anima-turbo-lora"],
     resource_id(ResourceKind.lora, Arch.sensenova, "turbo"): ["sensenova_u1.6_8b_mot_8step_lora"],
+    resource_id(ResourceKind.lora, Arch.moss_e, "edit"): ["moss_image_edit_lora", "moss*edit*lora"],
     resource_id(ResourceKind.lora, Arch.sd15, ControlMode.face): ["ip-adapter-faceid-plusv2_sd15_lora", "ip-adapter-faceid-plus_sd15_lora"],
     resource_id(ResourceKind.lora, Arch.sdxl, ControlMode.face): ["ip-adapter-faceid-plusv2_sdxl_lora", "ip-adapter-faceid_sdxl_lora"],
     resource_id(ResourceKind.lora, Arch.flux, ControlMode.depth): ["flux1-depth"],
@@ -905,6 +913,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.vae, Arch.krea2, "default"): ["qwen_image"],
     resource_id(ResourceKind.vae, Arch.rmbg3, "default"): ["flux2-vae"],
     resource_id(ResourceKind.vae, Arch.moss, "default"): ["flux2"],
+    resource_id(ResourceKind.vae, Arch.moss_e, "default"): ["flux2"],
     # 4-channel RGBA VAE, specific to Ming Image 0.2 (keep it distinct from the generic Qwen VAE search).
     resource_id(ResourceKind.vae, Arch.ming, "default"): ["ming_image_vae"],
     # Mage-Flow VAE is 128 channels / 16x downsample (Flux 2 latent format), shared by both arches.
@@ -953,6 +962,8 @@ required_resource_ids = {
     ResourceId(ResourceKind.vae, Arch.rmbg3, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.moss, "qwen_35_9b"),
     ResourceId(ResourceKind.vae, Arch.moss, "default"),
+    ResourceId(ResourceKind.text_encoder, Arch.moss_e, "qwen_35_9b"),
+    ResourceId(ResourceKind.vae, Arch.moss_e, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.ming, "ming_image_0.2_ling_mini_2.0"),
     ResourceId(ResourceKind.vae, Arch.ming, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.mage, "qwen_3vl_4b"),

@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -21,7 +22,13 @@ from ai_diffusion.backend.api import (
     WorkflowInput,
     WorkflowKind,
 )
-from ai_diffusion.backend.client import CheckpointInfo, Client, ClientEvent, ClientModels
+from ai_diffusion.backend.client import (
+    CheckpointInfo,
+    Client,
+    ClientEvent,
+    ClientModels,
+    resolve_arch,
+)
 from ai_diffusion.backend.cloud_client import CloudClient
 from ai_diffusion.backend.comfy_client import ComfyClient, _find_text_encoder_models
 from ai_diffusion.backend.comfy_workflow import ComfyWorkflow
@@ -845,6 +852,198 @@ def test_mage_turbo_sampler_override():
     workflow._fix_mage_turbo(zimage, other)
     assert other.sampler == "euler_ancestral"
     assert other.scheduler == "sgm_uniform"
+
+
+def moss_models():
+    models = ClientModels()
+    models.checkpoints = {
+        "moss_image_sft_int8_convrot.safetensors": CheckpointInfo(
+            "moss_image_sft_int8_convrot.safetensors", Arch.moss, FileFormat.diffusion
+        )
+    }
+    models.loras = ["moss_image_edit_lora_rank_64_bf16.safetensors"]
+    for arch in (Arch.moss, Arch.moss_e):
+        models.resources[resource_id(ResourceKind.text_encoder, arch, "qwen_35_9b")] = (
+            "qwen3.5_9b_w4a8_gptq.safetensors"
+        )
+        models.resources[resource_id(ResourceKind.vae, arch, "default")] = (
+            "flux2-vae_small.safetensors"
+        )
+    models.resources[resource_id(ResourceKind.lora, Arch.moss_e, "edit")] = (
+        "moss_image_edit_lora_rank_64_bf16.safetensors"
+    )
+    return models
+
+
+def test_moss_t2i_workflow():
+    w = ComfyWorkflow()
+    models = moss_models()
+
+    extent = workflow.ScaledExtent.no_scaling(Extent(1024, 1024))
+    checkpoint = CheckpointInput("moss_image_sft_int8_convrot.safetensors", Arch.moss)
+    sampling = SamplingInput("er_sde", "simple", 2.5, 25, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("a cute robot"), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.5)
+
+    workflow.generate(w, checkpoint, extent, cond, sampling, misc, models.for_arch(Arch.moss))
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "CLIPTextEncode",
+        "EmptyLatentImage",  # T2I workflow is unchanged
+        "CFGGuider",
+        "BasicScheduler",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    assert "EmptyFlux2LatentImage" not in types
+    assert "TextEncodeMOSSImageEdit" not in types
+    assert "LoraLoaderModelOnly" not in types
+
+    clip = next(n for n in nodes.values() if n["class_type"] == "CLIPLoader")
+    assert clip["inputs"]["type"] == "moss_image"
+    assert clip["inputs"]["clip_name"] == "qwen3.5_9b_w4a8_gptq.safetensors"
+
+
+def test_moss_edit_workflow():
+    w = ComfyWorkflow()
+    models = moss_models()
+
+    image = Image.create(Extent(1024, 1024))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput(
+        "moss_image_sft_int8_convrot.safetensors",
+        Arch.moss_e,
+        loras=[LoraInput("moss_image_edit_lora_rank_64_bf16.safetensors", 1.0)],
+    )
+    sampling = SamplingInput("euler", "normal", 4.0, 30, 0, default_seed)
+    cond = workflow.Conditioning.from_input(
+        ConditioningInput("make it night", negative="nsfw", edit_reference=True), sampling
+    )
+    misc = workflow.MiscParams(1, 0.0, 0.5)
+
+    workflow.refine(
+        w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.moss_e)
+    )
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "LoraLoaderModelOnly",
+        "SkipLayerGuidanceDiTSimple",
+        "TextEncodeMOSSImageEdit",
+        "EmptyFlux2LatentImage",
+        "CFGGuider",
+        "BasicScheduler",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    # The source image is a reference for the edit encode, not the sampled latent
+    assert "VAEEncode" not in types
+    assert "CLIPTextEncode" not in types
+    assert "LoraLoader" not in types
+
+    unet = next(n for n in nodes.values() if n["class_type"] == "UNETLoader")
+    assert unet["inputs"]["unet_name"] == "moss_image_sft_int8_convrot.safetensors"
+    lora = next(n for n in nodes.values() if n["class_type"] == "LoraLoaderModelOnly")
+    assert lora["inputs"]["lora_name"] == "moss_image_edit_lora_rank_64_bf16.safetensors"
+    slg = next(n for n in nodes.values() if n["class_type"] == "SkipLayerGuidanceDiTSimple")
+    assert slg["inputs"]["single_layers"] == "22"
+    assert slg["inputs"]["end_percent"] == pytest.approx(1.0)
+
+    encodes = [n for n in nodes.values() if n["class_type"] == "TextEncodeMOSSImageEdit"]
+    assert len(encodes) == 2  # positive and negative use separate encode nodes
+    assert {e["inputs"]["prompt"] for e in encodes} == {"make it night", "nsfw"}
+    for encode in encodes:
+        assert encode["inputs"]["edit_format"] == "Moss-Image-Edit"
+        assert "images.image_0" in encode["inputs"]
+        assert encode["inputs"]["vae"] == [
+            next(k for k, n in nodes.items() if n["class_type"] == "VAELoader"),
+            0,
+        ]
+
+    latent_id = next(k for k, n in nodes.items() if n["class_type"] == "EmptyFlux2LatentImage")
+    sampler = next(n for n in nodes.values() if n["class_type"] == "SamplerCustomAdvanced")
+    assert sampler["inputs"]["latent_image"] == [latent_id, 0]
+    guider = next(n for n in nodes.values() if n["class_type"] == "CFGGuider")
+    assert guider["inputs"]["cfg"] == pytest.approx(4.0)
+
+
+def test_moss_edit_style_is_separate_from_t2i():
+    models = moss_models()
+    files = FileLibrary(FileCollection(), FileCollection())
+    checkpoint = "moss_image_sft_int8_convrot.safetensors"
+
+    edit_style = Style(Path("moss-edit.json"))
+    edit_style.architecture = Arch.moss_e
+    edit_style.checkpoints = [checkpoint]
+    edit_style.loras = [
+        {"name": "moss_image_edit_lora_rank_64_bf16.safetensors", "strength": 1.0, "enabled": True}
+    ]
+    edit_style.sampler = "MOSS Image - Edit"
+    edit_style.cfg_scale = 4.0
+    edit = workflow.prepare(
+        WorkflowKind.refine,
+        Image.create(Extent(512, 512)),
+        ConditioningInput("make it night", edit_reference=True),
+        edit_style,
+        42,
+        models,
+        files,
+        default_perf,
+    )
+    assert edit.models and edit.models.version is Arch.moss_e
+    assert [l.name for l in edit.models.loras] == ["moss_image_edit_lora_rank_64_bf16.safetensors"]
+    assert edit.sampling and edit.sampling.cfg_scale == pytest.approx(4.0)
+    edit_nodes = workflow.create(edit, models).root
+    assert any(n["class_type"] == "TextEncodeMOSSImageEdit" for n in edit_nodes.values())
+
+    t2i_style = Style(Path("moss.json"))
+    t2i_style.architecture = Arch.moss
+    t2i_style.checkpoints = [checkpoint]
+    t2i = workflow.prepare(
+        WorkflowKind.generate,
+        Extent(512, 512),
+        ConditioningInput("a cute robot"),
+        t2i_style,
+        42,
+        models,
+        files,
+        default_perf,
+    )
+    assert t2i.models and t2i.models.loras == []
+    t2i_nodes = workflow.create(t2i, models).root
+    types = {n["class_type"] for n in t2i_nodes.values()}
+    assert "TextEncodeMOSSImageEdit" not in types
+    assert "LoraLoaderModelOnly" not in types
+
+
+def test_moss_edit_style_file():
+    style_path = test_dir.parent / "ai_diffusion" / "styles" / "moss-edit.json"
+    style = Style.load(style_path)
+    assert style is not None
+    assert style.architecture is Arch.moss_e
+    assert all("sft" in checkpoint for checkpoint in style.checkpoints)
+    assert [l["name"] for l in style.loras] == ["moss_image_edit_lora_rank_64_bf16.safetensors"]
+    assert style.sampler == "MOSS Image - Edit"
+    assert style.cfg_scale == pytest.approx(4.0)
+
+    models = moss_models()
+    assert resolve_arch(style, models) is Arch.moss_e
+    # The edit style shares the Moss checkpoint, so it must be a supported workload
+    client = cast(ComfyClient, SimpleNamespace(models=models))
+    assert ComfyClient._check_workload(client, Arch.moss_e) == ComfyClient._check_workload(
+        client, Arch.moss
+    )
 
 
 def test_sensenova_edit_workflow():

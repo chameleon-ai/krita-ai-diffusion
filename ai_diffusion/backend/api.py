@@ -273,7 +273,7 @@ def _base_cost(arch: Arch):
         arch.is_flux_like
         or arch.is_flux2
         or arch is Arch.sensenova
-        or arch in (Arch.mage, Arch.mage_e)
+        or arch in (Arch.moss_e, Arch.mage, Arch.mage_e)
     ):
         return 4
     if arch is Arch.zimage:
