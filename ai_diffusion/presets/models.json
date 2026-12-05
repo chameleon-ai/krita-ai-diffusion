@@ -386,6 +386,28 @@
           "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/diffusion_models/ming_image_0.2_design_bf16.safetensors"
         }
       ]
+    },
+    {
+      "id": "checkpoint-mage-mage",
+      "name": "Mage-Flow [int8]",
+      "files": [
+        {
+          "path": "models/diffusion_models/mage_flow_int8_convrot.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Mage-Flow/resolve/main/diffusion_models/mage_flow_int8_convrot.safetensors",
+          "sha256": "8d62620fd38d526a2139c3281a2d8be962bd096940cb8f835840aaccaffa3187"
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-mage_e-mage_e",
+      "name": "Mage-Flow Edit [int8]",
+      "files": [
+        {
+          "path": "models/diffusion_models/mage_flow_edit_int8_convrot.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Mage-Flow/resolve/main/diffusion_models/mage_flow_edit_int8_convrot.safetensors",
+          "sha256": "f2304452c9020f9ebd057d7c12c84735f3c30bf5a8fad453ed1389258fccfb21"
+        }
+      ]
     }
   ],
   "upscale": [
@@ -765,6 +787,56 @@
         {
           "path": "models/loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors",
           "url": "https://huggingface.co/Comfy-Org/SenseNova-U1/resolve/main/loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-mage_turbo-mage",
+      "name": "Mage-Flow Turbo [int8]",
+      "files": [
+        {
+          "path": "models/diffusion_models/mage_flow_turbo_int8_convrot.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Mage-Flow/resolve/main/diffusion_models/mage_flow_turbo_int8_convrot.safetensors",
+          "sha256": "0bc5314986adeee29be5bd2239ef22a2b367c0a008b2cde3dc5355ab67e2d440"
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-mage_e_turbo-mage_e",
+      "name": "Mage-Flow Edit Turbo [int8]",
+      "files": [
+        {
+          "path": "models/diffusion_models/mage_flow_edit_turbo_int8_convrot.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Mage-Flow/resolve/main/diffusion_models/mage_flow_edit_turbo_int8_convrot.safetensors",
+          "sha256": "cd0d609f1914b10863d31806e459f0c0863209b57759b5a1b8867e971baa5599"
+        }
+      ]
+    },
+    {
+      "id": [
+        "text_encoder-qwen_3vl_4b-mage",
+        "text_encoder-qwen_3vl_4b-mage_e"
+      ],
+      "name": "Qwen 3 VL 4B (Mage-Flow)",
+      "files": [
+        {
+          "path": "models/text_encoders/qwen3vl_4b_bf16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Mage-Flow/resolve/main/text_encoders/qwen3vl_4b_bf16.safetensors",
+          "sha256": "a0dd21b59735f539f601588fcde9b45bc3b8a581b164150f300461078a57f48f"
+        }
+      ]
+    },
+    {
+      "id": [
+        "vae-default-mage",
+        "vae-default-mage_e"
+      ],
+      "name": "Mage-Flow VAE",
+      "files": [
+        {
+          "path": "models/vae/mage_flow_vae_bf16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Mage-Flow/resolve/main/vae/mage_flow_vae_bf16.safetensors",
+          "sha256": "d9fc02abea32ce851bafafdf68e19051057488953a664e951853505b6aee4469"
         }
       ]
     }

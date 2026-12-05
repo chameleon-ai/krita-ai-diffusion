@@ -151,8 +151,10 @@ async def test_generate_simple(workflows_dir: Path):
 
 
 @pytest.mark.parametrize("edit_mode", [False, True])
-@pytest.mark.parametrize("generation_arch", [Arch.sd15, Arch.flux2_4b, Arch.ming])
-@pytest.mark.parametrize("selected_arch", [Arch.sd15, Arch.flux_k, Arch.flux2_4b, Arch.ming])
+@pytest.mark.parametrize("generation_arch", [Arch.sd15, Arch.flux2_4b, Arch.ming, Arch.mage])
+@pytest.mark.parametrize(
+    "selected_arch", [Arch.sd15, Arch.flux_k, Arch.flux2_4b, Arch.ming, Arch.mage, Arch.mage_e]
+)
 @qtapp
 async def test_select_style(
     workflows_dir: Path, edit_mode: bool, generation_arch: Arch, selected_arch: Arch

@@ -96,6 +96,13 @@ def default_style(client: Client, arch=Arch.sd15):
         style.sampler = "Ming Image - Euler"
         style.cfg_scale = 1.0
         style.sampler_steps = 12
+    if arch in (Arch.mage, Arch.mage_e):
+        style.sampler = "Mage-Flow - Euler"
+        style.cfg_scale = 5.0
+        style.sampler_steps = 30
+        style.live_sampler = "Mage-Flow - Turbo"
+        style.live_sampler_steps = 4
+        style.live_cfg_scale = 1.0
     return style
 
 

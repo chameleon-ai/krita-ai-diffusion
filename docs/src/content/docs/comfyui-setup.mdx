@@ -43,6 +43,7 @@ Models can be downloaded and placed manually, or via script ([see below](#downlo
 <LinkButton href="/models?arch-flux2_4b=true&arch-sdxl=false&kind-checkpoint=true&set-optional=true#downloading-models">Model list Flux 2</LinkButton>
 <LinkButton href="/models?arch-zimage=true&arch-sdxl=false&kind-checkpoint=true&set-optional=true#downloading-models">Model list Z-Image</LinkButton>
 <LinkButton href="/models?arch-ming=true&arch-sdxl=false&kind-checkpoint=true&set-optional=true#downloading-models">Model list Ming Image</LinkButton>
+<LinkButton href="/models?arch-mage=true&arch-mage_e=true&arch-sdxl=false&kind-checkpoint=true&set-optional=true#downloading-models">Model list Mage-Flow</LinkButton>
 <LinkButton href="/models?arch-sdxl=false#downloading-models" variant="secondary">Model list (minimal)</LinkButton>
 
 ## Diffusion Model Checkpoints
@@ -92,6 +93,34 @@ Once the files are in place, the built-in _Ming Image 0.2_ style can be used for
 generation and editing. The VAE decodes a 4-channel (RGBA) image, so prompts can
 ask for a transparent background by including a phrase like
 `RGBA, 4-channel, transparent background`.
+
+## Mage-Flow
+
+[Mage-Flow](https://huggingface.co/Comfy-Org/Mage-Flow) is a text-to-image model
+from Microsoft Research. The related _Mage-Flow Edit_ weights support
+instruction-based editing (see [edit models](/edit-models)). Both come in "Turbo"
+variants which generate in four steps. A server with a lot of VRAM is required;
+the int8 checkpoints need roughly 4 GB each. Requires ComfyUI with the
+`TextEncodeMageFlowEdit` core node (the version bundled with the managed server
+already has it).
+
+The files can be downloaded with the [download script](#download-script)
+(`--mage --checkpoints` for the base checkpoints, or `--mage` for the supporting
+files) or placed manually:
+
+| File | ComfyUI folder |
+| --- | --- |
+| `mage_flow_int8_convrot.safetensors` | `models/diffusion_models/` |
+| `mage_flow_edit_int8_convrot.safetensors` | `models/diffusion_models/` |
+| `mage_flow_turbo_int8_convrot.safetensors` | `models/diffusion_models/` (optional) |
+| `mage_flow_edit_turbo_int8_convrot.safetensors` | `models/diffusion_models/` (optional) |
+| `qwen3vl_4b_bf16.safetensors` | `models/text_encoders/` |
+| `mage_flow_vae_bf16.safetensors` | `models/vae/` |
+
+The `qwen3vl_4b_bf16.safetensors` text encoder is shared with Krea 2 (same file).
+Larger bf16 variants of the diffusion models are also available on the Hugging
+Face repository. Once the files are in place, the built-in _Mage-Flow_ and
+_Mage-Flow Edit_ styles can be used for generation and editing.
 
 ## Download Script
 Instead of downloading models manually you can use the

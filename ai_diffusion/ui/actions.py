@@ -1,3 +1,4 @@
+from ..backend.resources import Arch
 from ..model.model import Workspace
 from ..model.root import root
 
@@ -73,4 +74,6 @@ def toggle_workspace():
 
 def toggle_edit_mode():
     if model := root.model_for_active_document():
+        if model.arch in (Arch.mage, Arch.mage_e):
+            return  # Mage-Flow styles are locked to their own mode
         model.edit_mode = not model.edit_mode

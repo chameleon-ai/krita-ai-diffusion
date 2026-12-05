@@ -632,7 +632,8 @@ class ComfyWorkflow:
             return self.empty_hidream_latent_image(extent, batch_size)
         if arch.is_flux_like or arch.is_qwen_like or arch in (Arch.sd3, Arch.chroma, Arch.zimage):
             return self.add("EmptySD3LatentImage", 1, width=w, height=h, batch_size=batch_size)
-        if arch.is_flux2 or arch is Arch.ernie:
+        if arch.is_flux2 or arch is Arch.ernie or arch in (Arch.mage, Arch.mage_e):
+            # Mage-Flow uses the same 128-channel, 16x latent format as Flux 2
             return self.add("EmptyFlux2LatentImage", 1, width=w, height=h, batch_size=batch_size)
         else:
             return self.add("EmptyLatentImage", 1, width=w, height=h, batch_size=batch_size)
@@ -770,6 +771,35 @@ class ComfyWorkflow:
         for i, image in enumerate(images):
             args[f"images.image_{i + 1}"] = image
         return self.add("TextEncodeMingImageEdit", 1, **args)
+
+    def text_encode_mage_flow(
+        self,
+        clip: Output,
+        vae: Output | None,
+        images: list[Output] | None,
+        positive: str | Output,
+        negative: str | Output,
+        width: int,
+        height: int,
+    ):
+        # Single node handles both T2I (no images) and edit (1-4 reference images).
+        # width/height of 0 fall back to the first reference image (or 1024x1024), so
+        # pass the explicit target extent for text-to-image.
+        images = [] if images is None else images
+        assert len(images) <= 4, "Mage-Flow-Edit template uses up to 4 reference images"
+        args: dict[str, Any] = {
+            "clip": clip,
+            "vae": vae,
+            "prompt": positive,
+            "negative_prompt": negative,
+            "width": width,
+            "height": height,
+            "batch_size": 1,
+        }
+        for i, image in enumerate(images):
+            args[f"images.image_{i + 1}"] = image
+        positive, negative, _ = self.add("TextEncodeMageFlowEdit", 3, **args)
+        return ConditioningOutput(positive, negative)
 
     def text_generate(
         self,

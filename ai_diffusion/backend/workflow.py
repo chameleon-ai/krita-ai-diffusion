@@ -187,6 +187,22 @@ def _fix_ming(sampling: SamplingInput):
         sampling.total_steps = 12
 
 
+def _fix_mage_turbo(checkpoint: CheckpointInput, sampling: SamplingInput):
+    # The Turbo weights are distilled for exactly 4 euler/simple steps with CFG 1.0
+    if (
+        checkpoint.version not in (Arch.mage, Arch.mage_e)
+        or "turbo" not in checkpoint.checkpoint.lower()
+    ):
+        return
+    sampling.sampler = "euler"
+    sampling.scheduler = "simple"
+    sampling.cfg_scale = 1.0
+    if sampling.total_steps != 4:
+        ratio = sampling.start_step / max(1, sampling.total_steps)
+        sampling.start_step = min(3, round(4 * ratio))
+        sampling.total_steps = 4
+
+
 def load_checkpoint_with_lora(
     w: ComfyWorkflow,
     checkpoint: CheckpointInput,
@@ -253,6 +269,8 @@ def load_checkpoint_with_lora(
                 clip = w.load_clip(te["qwen_35_9b"], type="moss_image")
             case Arch.ming:
                 clip = w.load_clip(te["ming_image_0.2_ling_mini_2.0"], type="qwen_image")
+            case Arch.mage | Arch.mage_e:
+                clip = w.load_clip(te["qwen_3vl_4b"], type="mage")
             case _:
                 raise RuntimeError(f"No text encoder for model architecture {arch.name}")
 
@@ -652,6 +670,7 @@ def encode_prompt(
     tiled_vae: bool = False,
     te_name: str | None = None,
     pe_names: dict[str, str | None] | None = None,
+    extent: Extent | None = None,
 ):
     """Runs text and image encoder (VLM) to produce embeddings from prompt and reference images.
     Returns positive/negative conditioning, and sometimes the VAE-encoded `image` for reuse.
@@ -722,6 +741,21 @@ def encode_prompt(
             return ConditioningOutput(edit, edit), None
         positive = cond.positive.encode(w, clip, cond.style_prompt)
         return ConditioningOutput(positive, positive), None
+    if arch in (Arch.mage, Arch.mage_e):
+        # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
+        # The single node handles both T2I and edit, resizing reference images to the
+        # output resolution. The node also returns an empty latent, but the workflow
+        # creates its own latent independently, so the reference latents are attached
+        # internally and we return None here.
+        if extent is None:
+            raise ValueError("Mage-Flow requires the target extent for prompt encoding")
+        positive = cond.positive.prepare(w, cond.style_prompt)
+        negative = cond.negative.prepare(w) if cond.negative else ""
+        refs = [image] if cond.edit_reference and image is not None else []
+        prompt = w.text_encode_mage_flow(
+            clip.model, vae, refs, positive, negative, extent.width, extent.height
+        )
+        return prompt, None
     ref_images = [image] if cond.edit_reference and image is not None else []
     ref_images += [c.image.load(w) for c in cond.all_control if c.mode.is_ip_adapter]
 
@@ -1037,7 +1071,9 @@ def scale_refine_and_decode(
     upscale = w.scale_image(upscale, extent.desired)
     params = _sampler_params(sampling, extent.desired, strength=0.4)
 
-    prompt, new_latent = encode_prompt(w, cond, clip, vae, regions, upscale, tiled_vae)
+    prompt, new_latent = encode_prompt(
+        w, cond, clip, vae, regions, upscale, tiled_vae, extent=extent.desired
+    )
     new_latent = new_latent or vae_encode(w, vae, upscale, tiled_vae)
     model, prompt = apply_control(w, model, prompt, cond.all_control, extent.desired, vae, models)
     result = w.sampler_custom_advanced(model, prompt, new_latent, arch, **params)
@@ -1074,7 +1110,15 @@ def generate(
     latent = w.empty_latent_image(extent.initial, models.arch, misc.batch_count)
     pe_names = _sensenova_pe_names(models) if models.arch is Arch.sensenova else None
     prompt, _ = encode_prompt(
-        w, cond, clip, vae, regions, None, checkpoint.tiled_vae, pe_names=pe_names
+        w,
+        cond,
+        clip,
+        vae,
+        regions,
+        None,
+        checkpoint.tiled_vae,
+        pe_names=pe_names,
+        extent=extent.initial,
     )
     model, prompt = apply_control(w, model, prompt, cond.all_control, extent.initial, vae, models)
     sample_params = _sampler_params(sampling, extent.initial)
@@ -1259,7 +1303,15 @@ def inpaint(
     model = apply_regional_ip_adapter(w, model, cond_base.regions, extent.initial, models)
     pe_names = _sensenova_pe_names(models) if models.arch is Arch.sensenova else None
     prompt, latent = encode_prompt(
-        w, cond_base, clip, vae, regions, in_image, checkpoint.tiled_vae, pe_names=pe_names
+        w,
+        cond_base,
+        clip,
+        vae,
+        regions,
+        in_image,
+        checkpoint.tiled_vae,
+        pe_names=pe_names,
+        extent=extent.initial,
     )
     model, prompt = apply_control(
         w, model, prompt, cond_base.all_control, extent.initial, vae, models
@@ -1277,7 +1329,7 @@ def inpaint(
         )
         inpaint_model = model
     else:
-        if models.arch is Arch.sensenova:  # pixel latent ignores the noise mask
+        if models.arch in (Arch.sensenova, Arch.mage_e):  # pixel latent ignores the noise mask
             latent = w.empty_latent_image(extent.initial, models.arch)
         else:
             latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
@@ -1312,7 +1364,9 @@ def inpaint(
 
         model, regions = apply_attention_mask(w, model, cond_upscale, clip, shape)
         model = apply_regional_ip_adapter(w, model, cond_upscale.regions, shape, models)
-        prompt_up, _ = encode_prompt(w, cond_upscale, clip, vae, regions)
+        prompt_up, _ = encode_prompt(
+            w, cond_upscale, clip, vae, regions, None, extent=upscale_extent.desired
+        )
 
         if params.use_inpaint_model and models.control.find(ControlMode.inpaint) is not None:
             hires_image = ImageOutput(images.hires_image)
@@ -1382,8 +1436,11 @@ def refine(
         checkpoint.tiled_vae,
         te_name=te_name,
         pe_names=pe_names,
+        extent=extent.initial,
     )
-    if models.arch is Arch.sensenova:  # pixel latent, model ignores encoded source pixels
+    if models.arch in (Arch.sensenova, Arch.mage_e):
+        # The edit model regenerates the full output from an empty latent; the source
+        # image is only used as a reference (attached by the encode node), not as pixels.
         latent = w.empty_latent_image(extent.initial, models.arch)
     else:
         latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
@@ -1499,6 +1556,7 @@ def refine_region(
             in_image,
             checkpoint.tiled_vae,
             te_name=models.text_encoder["qwen3vl_4b"],
+            extent=extent.initial,
         )
         sampler_params = _sampler_params(sampling, extent.initial)
         sampler = w.sampler_custom_advanced(
@@ -1519,7 +1577,9 @@ def refine_region(
         # Like refine, the alpha channel of the decoded RGBA image is the matte. Like the
         # RMBG branch, the selection is only used as a compositing boundary: the edit is
         # computed over the whole image, then cropped to the selected region.
-        prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
+        prompt, latent = encode_prompt(
+            w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae, extent=extent.initial
+        )
         sampler_params = _sampler_params(sampling, extent.initial)
         latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
         sampler = w.sampler_custom_advanced(model, prompt, latent, models.arch, **sampler_params)
@@ -1538,7 +1598,9 @@ def refine_region(
         # Like refine, the alpha channel of the decoded RGBA image is the matte. Like the
         # RMBG and Qwen 2.1 branches, the selection is only used as a compositing boundary:
         # the edit is computed over the whole image, then cropped to the selected region.
-        prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
+        prompt, latent = encode_prompt(
+            w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae, extent=extent.initial
+        )
         sampler_params = _sampler_params(sampling, extent.initial)
         latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
         out_latent = w.sampler_custom_advanced(
@@ -1561,7 +1623,15 @@ def refine_region(
 
     pe_names = _sensenova_pe_names(models) if models.arch is Arch.sensenova else None
     prompt, latent = encode_prompt(
-        w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae, pe_names=pe_names
+        w,
+        cond,
+        clip,
+        vae,
+        regions,
+        in_image,
+        checkpoint.tiled_vae,
+        pe_names=pe_names,
+        extent=extent.initial,
     )
 
     if inpaint.use_inpaint_model and models.control.find(ControlMode.inpaint) is not None:
@@ -1574,7 +1644,7 @@ def refine_region(
         inpaint_patch = w.load_fooocus_inpaint(**models.fooocus_inpaint)
         inpaint_model = w.apply_fooocus_inpaint(model, inpaint_patch, latent_inpaint)
     else:
-        if models.arch is Arch.sensenova:  # selection is only a compositing boundary
+        if models.arch in (Arch.sensenova, Arch.mage_e):  # selection is only a compositing boundary
             latent = w.empty_latent_image(extent.initial, models.arch)
         else:
             latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
@@ -1746,7 +1816,9 @@ def upscale_tiled(
         tile_cond.regions = [r for r in regions if r is not None]
         tile_model, regions = apply_attention_mask(w, model, tile_cond, clip)
         tile_model = apply_regional_ip_adapter(w, tile_model, tile_cond.regions, no_reshape, models)
-        prompt, latent = encode_prompt(w, tile_cond, clip, vae, regions, tile_image, tiled_vae)
+        prompt, latent = encode_prompt(
+            w, tile_cond, clip, vae, regions, tile_image, tiled_vae, extent=extent.initial
+        )
 
         control = [tiled_control(c, i) for c in tile_cond.all_control]
         tile_model, prompt = apply_control(w, tile_model, prompt, control, no_reshape, vae, models)
@@ -2161,6 +2233,7 @@ def create(i: WorkflowInput, models: ClientModels, comfy_mode=ComfyRunMode.serve
         _fix_qwen21_turbo(i.models, i.sampling)
         if i.models.version is Arch.ming:
             _fix_ming(i.sampling)
+        _fix_mage_turbo(ensure(i.models), i.sampling)
 
     if i.kind is WorkflowKind.generate:
         return generate(

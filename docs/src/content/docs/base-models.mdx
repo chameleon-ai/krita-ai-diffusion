@@ -20,6 +20,7 @@ The plugin supports:
 * [Flux 2](#flux-2)
 * [Z-Image](#z-image)
 * [Ming Image 0.2](#ming-image-02)
+* [Mage-Flow](#mage-flow)
 
 The following base models have limited support:
 * <ExternalLink href="https://github.com/Acly/krita-ai-diffusion/discussions/1176">Chroma</ExternalLink>
@@ -125,6 +126,18 @@ instruction (see [edit models](/edit-models)). The model files are large and
 require a server with a lot of VRAM. The VAE decodes a 4-channel (RGBA) image,
 so prompts can ask for a transparent background.
 See [ComfyUI setup](/comfyui-setup#ming-image-02) for the model files.
+
+### Mage-Flow
+
+Mage-Flow is a 4B parameter text-to-image model from Microsoft Research which
+supports native resolutions from 512 to 2048 pixels on either side (any aspect
+ratio, including 4:1). English prompts are recommended. The related
+_Mage-Flow Edit_ weights enable instruction-based editing (see
+[edit models](/edit-models)). Both have "Turbo" variants which generate in four
+steps with no classifier-free guidance.
+
+The plugin includes built-in _Mage-Flow_, _Mage-Flow Edit_ styles; see
+[ComfyUI setup](/comfyui-setup#mage-flow) for the model files.
 
 ## Installation
 

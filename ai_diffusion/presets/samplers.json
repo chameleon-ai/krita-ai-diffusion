@@ -159,5 +159,19 @@
         "steps": 50,
         "minimum_steps": 4,
         "cfg": 4.0
+    },
+    "Mage-Flow - Euler": {
+        "sampler": "euler",
+        "scheduler": "simple",
+        "steps": 30,
+        "minimum_steps": 4,
+        "cfg": 5.0
+    },
+    "Mage-Flow - Turbo": {
+        "sampler": "euler",
+        "scheduler": "simple",
+        "steps": 4,
+        "minimum_steps": 4,
+        "cfg": 1.0
     }
 }

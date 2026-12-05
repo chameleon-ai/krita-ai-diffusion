@@ -158,6 +158,8 @@ class CheckpointResolution(NamedTuple):
                 Arch.sd3: (512, 1536, 512**2, 1536**2),
                 Arch.krea2: (256, no_limit, 512**2, no_limit**2),
                 Arch.sensenova: (1024, 4096, 1024**2, 4096**2),  # trained on up to 4 MP
+                Arch.mage: (512, 2048, 512**2, 2048**2),
+                Arch.mage_e: (512, 2048, 512**2, 2048**2),
             }
             default = (256, 2048, 512**2, 2048**2)
             if inpaint:

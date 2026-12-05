@@ -60,6 +60,7 @@ def list_models(
     illu=False,
     zimage=False,
     ming=False,
+    mage=False,
     upscalers=False,
     checkpoints=None,
     controlnet=False,
@@ -94,6 +95,8 @@ def list_models(
         versions.append(Arch.zimage)
     if ming or all:
         versions.append(Arch.ming)
+    if mage or all:
+        versions.extend((Arch.mage, Arch.mage_e))
 
     models: set[ModelResource] = set()
     models.update([m for m in default_checkpoints if all or (m.id.identifier in checkpoints)])
@@ -381,6 +384,7 @@ if __name__ == "__main__":
     parser.add_argument("--flux2", action="store_true", help="[Workload] everything needed to run Flux 2 (no checkpoints)")
     parser.add_argument("--zimage", action="store_true", help="[Workload] everything needed to run Z-Image (no checkpoints)")
     parser.add_argument("--ming", action="store_true", help="[Workload] everything needed to run Ming Image (no checkpoints)")
+    parser.add_argument("--mage", action="store_true", help="[Workload] everything needed to run Mage-Flow (no checkpoints)")
     parser.add_argument("--checkpoints", action="store_true", dest="checkpoints", help="download all checkpoints for selected workloads")
     parser.add_argument("--controlnet", action="store_true", help="download ControlNet models for selected workloads")
     parser.add_argument("--checkpoint", action="append", choices=checkpoint_names, dest="checkpoint_list", help="download a specific checkpoint (can specify multiple times)")
@@ -411,6 +415,10 @@ if __name__ == "__main__":
         checkpoints += [m.id.identifier for m in default_checkpoints if m.arch is Arch.zimage]
     if args.checkpoints and args.ming:
         checkpoints += [m.id.identifier for m in default_checkpoints if m.arch is Arch.ming]
+    if args.checkpoints and args.mage:
+        checkpoints += [
+            m.id.identifier for m in default_checkpoints if m.arch in (Arch.mage, Arch.mage_e)
+        ]
 
     print(f"Generative AI for Krita - Model download - v{resources.version}")
 

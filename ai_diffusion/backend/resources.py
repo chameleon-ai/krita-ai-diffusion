@@ -96,6 +96,8 @@ class Arch(Enum):
     sensenova = "SenseNova U1.6"
     moss = "Moss"
     ming = "Ming Image 0.2"
+    mage = "Mage-Flow"
+    mage_e = "Mage-Flow Edit"
 
     auto = "Automatic"
     all = "All"
@@ -154,6 +156,11 @@ class Arch(Enum):
         # Ming Image reports an unknown base model, so it is detected by filename.
         if "ming_image_0.2_design" in filename and "layer" not in filename:
             return Arch.ming
+        # Mage-Flow reports base_model "unknown" (ETN doesn't map it yet). Detect by filename.
+        if "mage_flow" in filename:
+            return Arch.mage_e if "edit" in filename else Arch.mage
+        if string in {"mage", "mage-flow", "mage_flow"}:
+            return Arch.mage_e if "edit" in filename else Arch.mage
         return None
 
     @staticmethod
@@ -217,7 +224,14 @@ class Arch(Enum):
 
     @property
     def is_edit(self):  # edit models make changes to input images
-        return self in [Arch.flux_k, Arch.qwen_e, Arch.qwen_e_p, Arch.rmbg3, Arch.sensenova]
+        return self in [
+            Arch.flux_k,
+            Arch.qwen_e,
+            Arch.qwen_e_p,
+            Arch.rmbg3,
+            Arch.sensenova,
+            Arch.mage_e,
+        ]
 
     @property
     def supports_edit(self):  # includes text-to-image models that can also edit
@@ -277,6 +291,8 @@ class Arch(Enum):
                 return ["qwen_35_9b"]
             case Arch.ming:
                 return ["ming_image_0.2_ling_mini_2.0"]
+            case Arch.mage | Arch.mage_e:
+                return ["qwen_3vl_4b"]
             case _:
                 raise ValueError(f"Unsupported architecture: {self}")
 
@@ -305,6 +321,8 @@ class Arch(Enum):
             Arch.sensenova,
             Arch.moss,
             Arch.ming,
+            Arch.mage,
+            Arch.mage_e,
         ]
 
 
@@ -889,6 +907,9 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.vae, Arch.moss, "default"): ["flux2"],
     # 4-channel RGBA VAE, specific to Ming Image 0.2 (keep it distinct from the generic Qwen VAE search).
     resource_id(ResourceKind.vae, Arch.ming, "default"): ["ming_image_vae"],
+    # Mage-Flow VAE is 128 channels / 16x downsample (Flux 2 latent format), shared by both arches.
+    resource_id(ResourceKind.vae, Arch.mage, "default"): ["mage_flow_vae"],
+    resource_id(ResourceKind.vae, Arch.mage_e, "default"): ["mage_flow_vae"],
 }
 # fmt: on
 
@@ -934,6 +955,10 @@ required_resource_ids = {
     ResourceId(ResourceKind.vae, Arch.moss, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.ming, "ming_image_0.2_ling_mini_2.0"),
     ResourceId(ResourceKind.vae, Arch.ming, "default"),
+    ResourceId(ResourceKind.text_encoder, Arch.mage, "qwen_3vl_4b"),
+    ResourceId(ResourceKind.vae, Arch.mage, "default"),
+    ResourceId(ResourceKind.text_encoder, Arch.mage_e, "qwen_3vl_4b"),
+    ResourceId(ResourceKind.vae, Arch.mage_e, "default"),
 }
 
 recommended_resource_ids = [

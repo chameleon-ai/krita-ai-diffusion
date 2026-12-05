@@ -406,6 +406,8 @@ def civitai_arch(base_model: str):
         return Arch.sensenova
     if "ming" in name:
         return Arch.ming
+    if "mage_flow" in name:
+        return Arch.mage_e if "edit" in name else Arch.mage
     return next((arch for arch in Arch if arch.value.lower() == name), None)
 
 

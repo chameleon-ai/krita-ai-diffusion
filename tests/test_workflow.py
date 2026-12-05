@@ -676,6 +676,163 @@ def test_ming_remove_background_region_workflow():
     assert save["inputs"]["images"] == [crop_id, 0]
 
 
+def mage_models():
+    models = ClientModels()
+    models.checkpoints = {
+        "mage_flow_int8_convrot.safetensors": CheckpointInfo(
+            "mage_flow_int8_convrot.safetensors", Arch.mage, FileFormat.diffusion
+        ),
+        "mage_flow_edit_int8_convrot.safetensors": CheckpointInfo(
+            "mage_flow_edit_int8_convrot.safetensors", Arch.mage_e, FileFormat.diffusion
+        ),
+    }
+    models.resources["text_encoder-qwen_3vl_4b-all"] = "qwen3vl_4b_bf16.safetensors"
+    models.resources["vae-default-mage"] = "mage_flow_vae_bf16.safetensors"
+    models.resources["vae-default-mage_e"] = "mage_flow_vae_bf16.safetensors"
+    return models
+
+
+def test_mage_t2i_workflow():
+    w = ComfyWorkflow()
+    models = mage_models()
+
+    extent = workflow.ScaledExtent.no_scaling(Extent(1024, 1024))
+    checkpoint = CheckpointInput("mage_flow_int8_convrot.safetensors", Arch.mage)
+    sampling = SamplingInput("euler", "simple", 5.0, 30, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("a cute robot"), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.5)
+
+    workflow.generate(w, checkpoint, extent, cond, sampling, misc, models.for_arch(Arch.mage))
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "TextEncodeMageFlowEdit",
+        "EmptyFlux2LatentImage",
+        "CFGGuider",  # CFG > 1 uses the CFGGuider
+        "BasicScheduler",
+        "KSamplerSelect",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    assert "EmptyLatentImage" not in types  # 128-channel Flux 2 latent format
+    assert "BasicGuider" not in types
+    assert "ETN_NSFWFilter" in types
+
+    unet = next(n for n in nodes.values() if n["class_type"] == "UNETLoader")
+    assert unet["inputs"]["unet_name"] == "mage_flow_int8_convrot.safetensors"
+    clip = next(n for n in nodes.values() if n["class_type"] == "CLIPLoader")
+    assert clip["inputs"]["type"] == "mage"
+    assert clip["inputs"]["clip_name"] == "qwen3vl_4b_bf16.safetensors"
+    vae = next(n for n in nodes.values() if n["class_type"] == "VAELoader")
+    assert vae["inputs"]["vae_name"] == "mage_flow_vae_bf16.safetensors"
+
+    encode = next(n for n in nodes.values() if n["class_type"] == "TextEncodeMageFlowEdit")
+    # No images in T2I mode; explicit width/height must be passed
+    assert not any(k.startswith("images.image_") for k in encode["inputs"])
+    assert encode["inputs"]["width"] == 1024
+    assert encode["inputs"]["height"] == 1024
+    assert encode["inputs"]["batch_size"] == 1
+
+    latent = next(n for n in nodes.values() if n["class_type"] == "EmptyFlux2LatentImage")
+    assert latent["inputs"]["width"] == 1024 and latent["inputs"]["height"] == 1024
+
+    guider = next(n for n in nodes.values() if n["class_type"] == "CFGGuider")
+    assert guider["inputs"]["cfg"] == pytest.approx(5.0)
+    scheduler = next(n for n in nodes.values() if n["class_type"] == "BasicScheduler")
+    assert scheduler["inputs"]["scheduler"] == "simple"
+    assert scheduler["inputs"]["steps"] == 30
+    sampler = next(n for n in nodes.values() if n["class_type"] == "KSamplerSelect")
+    assert sampler["inputs"]["sampler_name"] == "euler"
+
+
+def test_mage_edit_workflow():
+    w = ComfyWorkflow()
+    models = mage_models()
+
+    image = Image.create(Extent(1024, 1024))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("mage_flow_edit_int8_convrot.safetensors", Arch.mage_e)
+    sampling = SamplingInput("euler", "simple", 5.0, 30, 0, default_seed)
+    cond = workflow.Conditioning.from_input(
+        ConditioningInput("make it night", edit_reference=True), sampling
+    )
+    misc = workflow.MiscParams(1, 0.0, 0.5)
+
+    workflow.refine(
+        w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.mage_e)
+    )
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "TextEncodeMageFlowEdit",
+        "EmptyFlux2LatentImage",
+        "CFGGuider",
+        "BasicScheduler",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    # The edit model regenerates from an empty latent; the source image is attached
+    # as a reference, not VAE-encoded into the sampled latent.
+    assert "VAEEncode" not in types
+    assert "SetLatentNoiseMask" not in types
+
+    unet = next(n for n in nodes.values() if n["class_type"] == "UNETLoader")
+    assert unet["inputs"]["unet_name"] == "mage_flow_edit_int8_convrot.safetensors"
+    clip = next(n for n in nodes.values() if n["class_type"] == "CLIPLoader")
+    assert clip["inputs"]["type"] == "mage"
+
+    encode = next(n for n in nodes.values() if n["class_type"] == "TextEncodeMageFlowEdit")
+    assert encode["inputs"]["prompt"] == "make it night"
+    assert "images.image_1" in encode["inputs"]
+    assert encode["inputs"]["width"] == 1024
+    assert encode["inputs"]["height"] == 1024
+
+    latent_id = next(k for k, n in nodes.items() if n["class_type"] == "EmptyFlux2LatentImage")
+    sampler = next(n for n in nodes.values() if n["class_type"] == "SamplerCustomAdvanced")
+    assert sampler["inputs"]["latent_image"] == [latent_id, 0]
+
+
+def test_mage_turbo_sampler_override():
+    turbo = CheckpointInput("mage_flow_turbo_int8_convrot.safetensors", Arch.mage)
+    sampling = SamplingInput("dpmpp_2m", "karras", 5.5, 20, 10, 42)
+    workflow._fix_mage_turbo(turbo, sampling)
+    assert sampling.sampler == "euler"
+    assert sampling.scheduler == "simple"
+    assert sampling.cfg_scale == pytest.approx(1.0)
+    assert sampling.total_steps == 4
+    assert sampling.start_step == 2
+
+    edit_turbo = CheckpointInput("mage_flow_edit_turbo_int8_convrot.safetensors", Arch.mage_e)
+    edit_sampling = SamplingInput("dpmpp_2m", "karras", 5.5, 20, 0, 42)
+    workflow._fix_mage_turbo(edit_turbo, edit_sampling)
+    assert edit_sampling.cfg_scale == pytest.approx(1.0)
+    assert edit_sampling.total_steps == 4
+    assert edit_sampling.start_step == 0
+
+    base = CheckpointInput("mage_flow_int8_convrot.safetensors", Arch.mage)
+    unchanged = SamplingInput("dpmpp_2m", "karras", 5.5, 20, 10, 42)
+    workflow._fix_mage_turbo(base, unchanged)
+    assert unchanged.sampler == "dpmpp_2m"
+    assert unchanged.scheduler == "karras"
+    assert unchanged.total_steps == 20
+
+    zimage = CheckpointInput("z_image_turbo_fp8_e4m3fn.safetensors", Arch.zimage)
+    other = SamplingInput("euler_ancestral", "sgm_uniform", 1.0, 8, 0, 7)
+    workflow._fix_mage_turbo(zimage, other)
+    assert other.sampler == "euler_ancestral"
+    assert other.scheduler == "sgm_uniform"
+
+
 def test_sensenova_edit_workflow():
     w = ComfyWorkflow()
     models = ClientModels()

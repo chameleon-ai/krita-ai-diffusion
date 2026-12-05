@@ -142,6 +142,32 @@ async def test_generate_button_label(workflows_dir: Path):
         assert widget.mode_button.text() == "Generate"
         assert not mode_actions[-2].isEnabled()
 
+        # -- 1d. Mage-Flow has separate T2I and Edit weights: each style is locked
+        #    to its own mode so switching would not jump to an unrelated style --
+        client.models.checkpoints["mage_flow_int8_convrot.safetensors"] = CheckpointInfo(
+            "mage_flow_int8_convrot.safetensors", Arch.mage
+        )
+        model.active_style = _make_style("mage_flow_int8_convrot.safetensors")
+        assert widget.mode_button.text() == "Generate"
+        assert mode_actions[0].isEnabled()  # Generate matches this style
+        assert not mode_actions[-1].isEnabled()  # Edit would switch to an unrelated style
+        assert not widget.mode_button.isEnabled()  # mode button is only an indicator
+
+        client.models.checkpoints["mage_flow_edit_int8_convrot.safetensors"] = CheckpointInfo(
+            "mage_flow_edit_int8_convrot.safetensors", Arch.mage_e
+        )
+        model.active_style = _make_style("mage_flow_edit_int8_convrot.safetensors")
+        assert widget.mode_button.text() == "Edit"
+        assert not mode_actions[0].isEnabled()  # Generate would switch to an unrelated style
+        assert mode_actions[-1].isEnabled()  # Edit matches this style
+        assert not widget.mode_button.isEnabled()  # mode button is only an indicator
+
+        model.active_style = _make_style()
+        assert widget.mode_button.text() == "Generate"
+        assert widget.mode_button.isEnabled()
+        assert mode_actions[0].isEnabled()
+        assert mode_actions[-1].isEnabled()
+
         # -- 2. create a selection → "Fill" --
         w, h = krita_doc.width() // 2, krita_doc.height() // 2
         x, y = krita_doc.width() // 4, krita_doc.height() // 4
