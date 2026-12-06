@@ -352,7 +352,8 @@ def test_fibo2_edit_turbo_workflow():
     assert fibo2["inputs"]["prompt"] == "turn the coat black"
     assert fibo2["inputs"]["negative_prompt"] == ""
     assert "images.image_1" in fibo2["inputs"]
-    # Unlike RMBG (which uses 0/0), the source is cropped to the canvas size
+    # The source is cropped to a size matching the canvas's aspect ratio (512x512 here);
+    # RMBG instead lets the node pick its trained bucket (0/0).
     assert fibo2["inputs"]["width"] == 512
     assert fibo2["inputs"]["height"] == 512
 
@@ -403,8 +404,10 @@ def test_fibo2_edit_turbo_refine_region():
 
     fibo2 = next(n for n in nodes.values() if n["class_type"] == "TextEncodeFibo2")
     assert fibo2["inputs"]["prompt"] == "turn the coat black"
-    assert fibo2["inputs"]["width"] == 1920
-    assert fibo2["inputs"]["height"] == 1080
+    # The result size matches the canvas's 16:9 aspect ratio (not 1920x1080, which is not
+    # a multiple of 16, and not 1920x1088, which would crop the source into a new aspect).
+    assert fibo2["inputs"]["width"] == 1792
+    assert fibo2["inputs"]["height"] == 1008
 
     # The selection is only a compositing boundary: the whole-image result is cropped
     # to the selected region.
@@ -416,6 +419,33 @@ def test_fibo2_edit_turbo_refine_region():
     crop_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageCrop")
     save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
     assert save["inputs"]["images"] == [crop_id, 0]
+
+
+def test_fibo2_edit_turbo_keeps_aspect_ratio():
+    w = ComfyWorkflow()
+    models = fibo2_edit_models()
+
+    image = Image.create(Extent(1920, 1080))
+    # prepare_diffusion_input rounds 1080 up to 1088 (multiple of 16), which changes the
+    # canvas's 16:9 aspect ratio; the node must receive an aspect-matched size instead,
+    # so its center-crop doesn't stretch the edit (regression for the stretched output).
+    extent = workflow.ScaledExtent(
+        Extent(1920, 1080), Extent(1920, 1088), Extent(1920, 1088), Extent(1920, 1080)
+    )
+    checkpoint = CheckpointInput("fibo2_edit_turbo_int8_convrot.safetensors", Arch.fibo2_e)
+    sampling = SamplingInput("euler", "simple", 1.0, 4, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("turn the coat black"), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(
+        w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.fibo2_e)
+    )
+
+    fibo2 = next(n for n in w.root.values() if n["class_type"] == "TextEncodeFibo2")
+    # 1792x1008 is the multiple-of-16 size with the canvas's 16:9 aspect ratio that is
+    # closest in area to 1920x1080 (not 1920x1088, which would crop the source).
+    assert fibo2["inputs"]["width"] == 1792
+    assert fibo2["inputs"]["height"] == 1008
 
 
 def qwen21_remove_background_models():

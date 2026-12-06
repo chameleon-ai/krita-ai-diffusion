@@ -80,6 +80,24 @@ _ming_remove_background_error = _("Remove Background requires a source image")
 _moss_edit_error = _("MOSS Image Edit requires a source image")
 _fibo2_edit_error = _("Fibo 2.0 Edit requires a source image")
 
+
+def _fibo2_edit_size(extent: Extent) -> Extent | None:
+    # TextEncodeFibo2 center-crops the source to the result size, so to keep the edit
+    # aligned pixel-for-pixel, the result must have the canvas's aspect ratio: a rounded
+    # size like 1920x1088 (from 1920x1080) would make the node crop the source into a
+    # different aspect, stretching the edit. Find the multiple-of-16 size with the canvas's
+    # aspect ratio that is closest in area to the canvas. Return None when none is
+    # reasonably close (odd aspect ratios), so the node picks its trained ~1MP bucket.
+    g = math.gcd(extent.width, extent.height)
+    w, h = extent.width // g, extent.height // g
+    k = max(1, round(g / 16))
+    best = min(
+        (Extent(16 * w * m, 16 * h * m) for m in (k - 1, k, k + 1) if m >= 1),
+        key=lambda e: abs(e.pixel_count - extent.pixel_count),
+    )
+    return best if 0.5 <= best.pixel_count / extent.pixel_count <= 2.0 else None
+
+
 # The auto_prompt branch of the official template: when the user provides a subject note,
 # a vision LLM rewrites the matte instruction. Only used when the Edit prompt is non-empty.
 _rmbg3_system_prompt = """You are the prompt writer for an image matting model (RMBG 3.0). You receive a photo and, optionally, a short note from the user about what the subject is or what material it is made of.
@@ -724,15 +742,13 @@ def encode_prompt(
         # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
         # The user prompt is the edit instruction: with an image connected, Fibo 2.0
         # treats any non-JSON prompt as an edit instruction. The node returns an empty
-        # latent and center-crops the source to extent.initial (the result size).
+        # latent and center-crops the source to the result size (extent, or its trained
+        # ~1MP bucket when extent is None), so extent must match the canvas's aspect ratio.
         if image is None:
             raise ValueError(_fibo2_edit_error)
         prompt = cond.positive.prepare(w, cond.style_prompt)
-        if extent is None:
-            raise ValueError(_fibo2_edit_error)
-        return w.text_encode_fibo2(
-            clip.model, image, prompt, vae, width=extent.width, height=extent.height
-        )
+        size = {"width": extent.width, "height": extent.height} if extent else {}
+        return w.text_encode_fibo2(clip.model, image, prompt, vae, **size)
     if arch is Arch.sensenova:
         # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
         # Source and control images are attached as raw references; the model generates from
@@ -1466,6 +1482,12 @@ def refine(
         in_image = scale_to_initial(extent, w, in_image, models)
     te_name = models.text_encoder["qwen3vl_4b"] if models.arch is Arch.rmbg3 else None
     pe_names = _sensenova_pe_names(models) if models.arch is Arch.sensenova else None
+    # Fibo 2.0's node center-crops the source to the result size, so pass a size matching
+    # the canvas's aspect ratio (extent.initial rounds to a multiple of 16, which changes
+    # the aspect and would stretch the edit), or None to let the node pick its bucket.
+    encode_extent = (
+        _fibo2_edit_size(extent.target) if models.arch is Arch.fibo2_e else extent.initial
+    )
     prompt, latent = encode_prompt(
         w,
         cond,
@@ -1476,7 +1498,7 @@ def refine(
         checkpoint.tiled_vae,
         te_name=te_name,
         pe_names=pe_names,
-        extent=extent.initial,
+        extent=encode_extent,
     )
     if models.arch in (Arch.sensenova, Arch.mage_e) or (
         models.arch is Arch.moss_e and cond.edit_reference
@@ -1502,10 +1524,11 @@ def refine(
         w.send_image(w.batch_image(background, foreground))
         return w
     if models.arch is Arch.fibo2_e:
-        # Whole-image instruction edit: TextEncodeFibo2 center-cropped the source to
-        # extent.initial and returned an empty latent. Sample, decode, scale back to the
-        # target. Control layers / regions are not supported (see encode_prompt), so this
-        # branch returns early instead of falling through to the generic path.
+        # Whole-image instruction edit: TextEncodeFibo2 center-cropped the source to an
+        # aspect-matched result size and returned an empty latent. Sample, decode, scale
+        # back to the target (a uniform scale, since the aspects match). Control layers /
+        # regions are not supported (see encode_prompt), so this branch returns early
+        # instead of falling through to the generic path.
         latent = w.batch_latent(latent, misc.batch_count)
         sampler_params = _sampler_params(sampling, extent.desired)
         sampler = w.sampler_custom_advanced(model, prompt, latent, models.arch, **sampler_params)
@@ -1634,8 +1657,16 @@ def refine_region(
         # the selected region, which is only a compositing boundary (the job bounds
         # restrict the layer to the selection). Do not route through the generic path,
         # which would apply set_latent_noise_mask, contradicting the whole-image edit.
+        # The result size matches the canvas's aspect ratio (see refine) to avoid stretching.
         prompt, latent = encode_prompt(
-            w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae, extent=extent.initial
+            w,
+            cond,
+            clip,
+            vae,
+            regions,
+            in_image,
+            checkpoint.tiled_vae,
+            extent=_fibo2_edit_size(extent.target),
         )
         latent = w.batch_latent(ensure(latent), misc.batch_count)
         sampler_params = _sampler_params(sampling, extent.initial)
