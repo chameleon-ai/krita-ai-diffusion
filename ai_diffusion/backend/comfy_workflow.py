@@ -866,10 +866,17 @@ class ComfyWorkflow:
         return generated
 
     def text_encode_fibo2(
-        self, clip: Output, image: Output, prompt: str | Output, vae: Output | None = None
+        self,
+        clip: Output,
+        image: Output,
+        prompt: str | Output,
+        vae: Output | None = None,
+        width: int = 0,
+        height: int = 0,
     ):
-        # Fibo 2.0 (RMBG-3.0): the node produces both the conditioning and the initial latent.
-        # A single image is center-cropped by the node to its trained (~1MP) resolution.
+        # Fibo 2.0 (RMBG-3.0, Fibo 2.0 Edit Turbo): the node produces both the conditioning
+        # and the initial latent. A single image is center-cropped by the node to the
+        # result's size (width/height), or to its trained (~1MP) size when they are 0.
         positive, negative, latent = self.add(
             "TextEncodeFibo2",
             3,
@@ -878,8 +885,8 @@ class ComfyWorkflow:
             negative_prompt="",
             vae=vae,
             **{"images.image_1": image},
-            width=0,
-            height=0,
+            width=width,
+            height=height,
             batch_size=1,
         )
         return ConditioningOutput(positive, negative), latent

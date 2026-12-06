@@ -374,11 +374,15 @@ class GenerationWidget(QWidget):
         self.generate_button.setIcon(theme.icon(icon))
 
         is_rmbg3 = self.model.arch is Arch.rmbg3
-        # Mage-Flow and MOSS Image Edit are dedicated edit styles with no T2I mode,
-        # so only the mode matching the active style is offered.
-        is_edit_only = self.model.arch in (Arch.mage_e, Arch.moss_e)
+        # Mage-Flow, MOSS Image Edit and Fibo 2.0 Edit Turbo are dedicated edit styles
+        # with no T2I mode, so only the mode matching the active style is offered.
+        is_edit_only = self.model.arch in (Arch.mage_e, Arch.moss_e, Arch.fibo2_e)
         is_mage_generate = self.model.arch is Arch.mage
-        can_use_inpaint_mode = has_selection and is_one(self.model.strength) and not is_rmbg3
+        # RMBG 3.0 and the edit-only styles are not selection-aware: the inpaint modes
+        # would not change the result, so only their fixed category is offered.
+        can_use_inpaint_mode = (
+            has_selection and is_one(self.model.strength) and not is_rmbg3 and not is_edit_only
+        )
         actions = self.inpaint_menu.actions()
         # RMBG 3.0 is dedicated to background removal; edit-only styles have no T2I mode.
         actions[0].setEnabled(not is_rmbg3 and not is_edit_only)
@@ -412,8 +416,9 @@ class GenerationWidget(QWidget):
         self.region_prompt.set_focus_color(QColor(color).lighter(115).name())
         self.mode_button.setText(mode_text)
         self.mode_button.setIcon(theme.icon(mode_icon, dark=False))
-        # Mage-Flow and MOSS Image Edit styles are locked to their mode; toggling
-        # would switch to an unrelated style, so the button is only a mode indicator.
+        # Mage-Flow, MOSS Image Edit and Fibo 2.0 Edit Turbo styles are locked to their
+        # mode; toggling would switch to an unrelated style, so the button is only a
+        # mode indicator.
         self.mode_button.setEnabled(
             self.model.can_toggle_edit and not is_edit_only and not is_mage_generate
         )

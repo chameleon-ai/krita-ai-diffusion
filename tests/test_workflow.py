@@ -295,6 +295,129 @@ def test_rmbg3_keeps_source_resolution():
     assert not any(n["class_type"] == "ImageScale" for n in w.root.values())
 
 
+def fibo2_edit_models():
+    models = ClientModels()
+    models.checkpoints = {
+        "fibo2_edit_turbo_int8_convrot.safetensors": CheckpointInfo(
+            "fibo2_edit_turbo_int8_convrot.safetensors", Arch.fibo2_e, FileFormat.diffusion
+        )
+    }
+    models.resources["text_encoder-qwen3vl_4b-all"] = "qwen3vl_4b_bf16.safetensors"
+    models.resources["vae-default-fibo2_e"] = "flux2-vae.safetensors"
+    return models
+
+
+def test_fibo2_edit_turbo_workflow():
+    w = ComfyWorkflow()
+    models = fibo2_edit_models()
+
+    image = Image.create(Extent(512, 512))
+    extent = workflow.ScaledExtent.no_scaling(image.extent)
+    checkpoint = CheckpointInput("fibo2_edit_turbo_int8_convrot.safetensors", Arch.fibo2_e)
+    sampling = SamplingInput("euler", "simple", 1.0, 4, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("turn the coat black"), sampling)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine(
+        w, image, extent, checkpoint, cond, sampling, misc, models.for_arch(Arch.fibo2_e)
+    )
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "TextEncodeFibo2",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+        "BasicGuider",  # cfg == 1.0 -> no CFGGuider
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    assert "CFGGuider" not in types
+    # Normal RGB output: no matte/alpha post-processing (unlike RMBG 3.0)
+    assert "ImageToMask" not in types
+    assert "JoinImageWithAlpha" not in types
+
+    unet = next(n for n in nodes.values() if n["class_type"] == "UNETLoader")
+    assert unet["inputs"]["unet_name"] == "fibo2_edit_turbo_int8_convrot.safetensors"
+    clip = next(n for n in nodes.values() if n["class_type"] == "CLIPLoader")
+    assert clip["inputs"]["type"] == "fibo2"
+    assert clip["inputs"]["clip_name"] == "qwen3vl_4b_bf16.safetensors"
+    vae = next(n for n in nodes.values() if n["class_type"] == "VAELoader")
+    assert vae["inputs"]["vae_name"] == "flux2-vae.safetensors"
+
+    fibo2 = next(n for n in nodes.values() if n["class_type"] == "TextEncodeFibo2")
+    # The user prompt is the edit instruction, passed through verbatim (not a node link)
+    assert fibo2["inputs"]["prompt"] == "turn the coat black"
+    assert fibo2["inputs"]["negative_prompt"] == ""
+    assert "images.image_1" in fibo2["inputs"]
+    # Unlike RMBG (which uses 0/0), the source is cropped to the canvas size
+    assert fibo2["inputs"]["width"] == 512
+    assert fibo2["inputs"]["height"] == 512
+
+    scheduler = next(n for n in nodes.values() if n["class_type"] == "BasicScheduler")
+    assert scheduler["inputs"]["steps"] == 4
+
+    # The final output is a plain decoded image (no scaling needed at 512x512)
+    decode_id = next(k for k, n in nodes.items() if n["class_type"] == "VAEDecode")
+    save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
+    assert save["inputs"]["images"] == [decode_id, 0]
+
+
+def test_fibo2_edit_turbo_refine_region():
+    w = ComfyWorkflow()
+    models = fibo2_edit_models()
+
+    image = Image.create(Extent(1920, 1080))
+    images = ImageInput.from_extent(image.extent)
+    images.initial_image = image
+    bounds = Bounds(128, 128, 512, 256)
+    images.hires_mask = Mask.rectangle(bounds, Bounds(0, 0, *image.extent)).to_image()
+    checkpoint = CheckpointInput("fibo2_edit_turbo_int8_convrot.safetensors", Arch.fibo2_e)
+    sampling = SamplingInput("euler", "simple", 1.0, 4, 0, default_seed)
+    cond = workflow.Conditioning.from_input(ConditioningInput("turn the coat black"), sampling)
+    inpaint = InpaintParams(InpaintMode.fill, bounds)
+    misc = workflow.MiscParams(1, 0.0, 0.0)
+
+    workflow.refine_region(
+        w, images, checkpoint, cond, sampling, inpaint, misc, models.for_arch(Arch.fibo2_e)
+    )
+
+    nodes = w.root
+    types = {n["class_type"] for n in nodes.values()}
+    for node_type in (
+        "TextEncodeFibo2",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+        "ImageCrop",
+        "ETN_SaveImageCache",
+    ):
+        assert node_type in types, f"Missing {node_type}"
+    # The generic path would restrict denoising to the selection; the node edits the
+    # whole image instead
+    assert "SetLatentNoiseMask" not in types
+    # The source is not rescaled to a multiple of 16 before the node (it does its
+    # own center crop)
+    assert "ImageScale" not in types
+
+    fibo2 = next(n for n in nodes.values() if n["class_type"] == "TextEncodeFibo2")
+    assert fibo2["inputs"]["prompt"] == "turn the coat black"
+    assert fibo2["inputs"]["width"] == 1920
+    assert fibo2["inputs"]["height"] == 1080
+
+    # The selection is only a compositing boundary: the whole-image result is cropped
+    # to the selected region.
+    crop = next(n for n in nodes.values() if n["class_type"] == "ImageCrop")
+    assert crop["inputs"]["x"] == bounds.x
+    assert crop["inputs"]["y"] == bounds.y
+    assert crop["inputs"]["width"] == bounds.width
+    assert crop["inputs"]["height"] == bounds.height
+    crop_id = next(k for k, n in nodes.items() if n["class_type"] == "ImageCrop")
+    save = next(n for n in nodes.values() if n["class_type"] == "ETN_SaveImageCache")
+    assert save["inputs"]["images"] == [crop_id, 0]
+
+
 def qwen21_remove_background_models():
     models = ClientModels()
     models.checkpoints = {

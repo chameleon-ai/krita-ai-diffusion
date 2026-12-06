@@ -55,6 +55,7 @@ The Krita Plugin currently supports the following edit model architectures:
 * Qwen Image Edit _(experimental)_
 * Ming Image 0.2 _(experimental)_
 * Mage-Flow Edit _(experimental)_
+* Fibo 2.0 Edit Turbo _(experimental)_
 * RMBG 3.0 _(background removal, experimental)_
 
 ### How to Use Edit Models
@@ -144,6 +145,31 @@ resolution (around 1MP) and then resized back to your image, so it works best wi
 a clearly defined subject. A selection constrains where the layers are placed, but
 the matte itself is always computed over the full image.
 </Aside>
+
+### Fibo 2.0 Edit Turbo
+
+**Fibo 2.0 Edit Turbo** is a fast, instruction-based edit model. The text prompt
+field is the edit instruction itself — describe the desired end state of what you
+want to change, for example "turn the coat black" or "make it night, with a starry
+sky". The model is distilled for 4 sampling steps without CFG, so edits finish
+quickly even on mid-range hardware.
+
+A few things to keep in mind:
+
+* **Describe the result, not the process.** The instruction is applied to the
+  whole image. Per the model's guidance, avoid phrasing like "keep X unchanged" —
+  it can make the model re-render the entire frame instead of making a targeted
+  change.
+* **It is edit-only.** There is no "Generate" mode for this model.
+* **Works best around 1MP.** Fibo 2.0 is trained at roughly one megapixel, and
+  prompt adherence degrades on much larger images.
+* **A selection is a compositing boundary only.** The edit is always computed over
+  the whole visible image; the result is then placed within the selection.
+* **Local server only.** The Fibo 2.0 weights are licensed under
+  [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
+  (non-commercial only), so they are not offered by the managed server or the
+  download script. You install the model files manually — see the
+  [ComfyUI Setup](/comfyui-setup) guide.
 
 ### Qwen Image 2.1 — Remove Background
 

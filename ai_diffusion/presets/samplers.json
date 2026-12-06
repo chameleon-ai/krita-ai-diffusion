@@ -139,6 +139,14 @@
         "minimum_steps": 4,
         "cfg": 1.0
     },
+    "Fibo 2.0 - Euler": {
+        "sampler": "euler",
+        "scheduler": "simple",
+        "steps": 4,
+        "fixed_step_count": true,
+        "minimum_steps": 0,
+        "cfg": 1.0
+    },
     "Ming Image - Euler": {
         "sampler": "euler",
         "scheduler": "simple",

@@ -168,6 +168,18 @@ async def test_generate_button_label(workflows_dir: Path):
         assert mode_actions[0].isEnabled()
         assert mode_actions[-1].isEnabled()
 
+        # -- 1e. Fibo 2.0 Edit Turbo is a dedicated edit style with no T2I mode --
+        client.models.checkpoints["fibo2_edit_turbo_int8_convrot.safetensors"] = CheckpointInfo(
+            "fibo2_edit_turbo_int8_convrot.safetensors", Arch.fibo2_e
+        )
+        model.active_style = _make_style("fibo2_edit_turbo_int8_convrot.safetensors")
+        assert widget.mode_button.text() == "Edit"
+        assert not mode_actions[0].isEnabled()  # Generate would switch to another model
+        assert mode_actions[-1].isEnabled()  # Edit matches this style
+        assert not widget.mode_button.isEnabled()  # mode button is only an indicator
+        model.active_style = _make_style()
+        assert widget.mode_button.text() == "Generate"
+
         # -- 2. create a selection → "Fill" --
         w, h = krita_doc.width() // 2, krita_doc.height() // 2
         x, y = krita_doc.width() // 4, krita_doc.height() // 4
@@ -207,6 +219,16 @@ async def test_generate_button_label(workflows_dir: Path):
         assert mode_actions[0].isEnabled()
         assert all(action.isEnabled() for action in mode_actions[1:-2])
         assert not mode_actions[-2].isEnabled()
+
+        # Fibo 2.0 Edit Turbo with a selection: the model edits the whole image and
+        # crops the result to the selection, so only the Edit mode is offered
+        model.active_style = _make_style("fibo2_edit_turbo_int8_convrot.safetensors")
+        assert widget.generate_button.operation == "Edit"
+        assert not mode_actions[0].isEnabled()
+        assert all(not action.isEnabled() for action in mode_actions[1:-2])
+        assert not mode_actions[-2].isEnabled()
+        assert mode_actions[-1].isEnabled()
+        model.active_style = _make_style()
 
         # -- 3. remove selection, lower strength → "Refine" --
         krita_doc.setSelection(None)

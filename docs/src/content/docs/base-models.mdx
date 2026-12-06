@@ -21,6 +21,7 @@ The plugin supports:
 * [Z-Image](#z-image)
 * [Ming Image 0.2](#ming-image-02)
 * [Mage-Flow](#mage-flow)
+* [Fibo 2.0](#fibo-2.0)
 
 The following base models have limited support:
 * <ExternalLink href="https://github.com/Acly/krita-ai-diffusion/discussions/1176">Chroma</ExternalLink>
@@ -138,6 +139,15 @@ steps with no classifier-free guidance.
 
 The plugin includes built-in _Mage-Flow_, _Mage-Flow Edit_ styles; see
 [ComfyUI setup](/comfyui-setup#mage-flow) for the model files.
+
+### Fibo 2.0
+
+Fibo 2.0 is an 8B parameter model from Bria which can both generate images from
+a prompt and edit an existing image from a text instruction. The plugin supports
+the _Fibo 2.0 Edit Turbo_ weights, a distilled edit-only variant which runs in
+four steps without classifier-free guidance (see [edit models](/edit-models)).
+The weights are licensed for non-commercial use only and must be
+[downloaded manually](/comfyui-setup#fibo-2.0).
 
 ## Installation
 

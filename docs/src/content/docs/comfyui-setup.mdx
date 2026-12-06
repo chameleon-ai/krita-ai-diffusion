@@ -75,6 +75,33 @@ The `flux2-vae.safetensors` file is the same VAE used by Flux 2, so you may alre
 have it. Once the files are in place, the built-in _RMBG 3.0_ style recognizes the
 model and the "Edit" button produces a transparent cutout layer.
 
+## Fibo 2.0
+The [Fibo 2.0 Edit Turbo](https://huggingface.co/briaai/Fibo-2.0-edit-turbo)
+instruction-based [edit model](/edit-models) is supported with **local servers
+only**. Because its weights are licensed under
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) (non-commercial
+only), they are **not** offered by the managed server or the download script. To
+use it with a custom server:
+
+* Upgrade to **ComfyUI 0.46.0 or newer**, which provides the Fibo 2.0 nodes
+  (`TextEncodeFibo2` and `CLIPLoader` with `type="fibo2"`). The version bundled
+  with the managed/local server installation already has them.
+* Download the model files from the
+  <ExternalLink href="https://huggingface.co/Comfy-Org/Fibo-2.0">Comfy-Org/Fibo-2.0</ExternalLink>
+  repository and place them in the matching ComfyUI folders:
+
+  | File | ComfyUI folder |
+  | --- | --- |
+  | `fibo2_edit_turbo_int8_convrot.safetensors` (8.4 GB) or `fibo2_edit_turbo_bf16.safetensors` (16.4 GB) | `models/diffusion_models/` |
+  | `qwen3vl_4b_bf16.safetensors` (8.9 GB) or `qwen3vl_4b_int8_convrot.safetensors` (4.9 GB) | `models/text_encoders/` |
+  | `flux2-vae.safetensors` | `models/vae/` |
+
+The `qwen3vl_4b_int8_convrot.safetensors` text encoder and the `flux2-vae.safetensors`
+VAE are the same files used by RMBG 3.0 (and Flux 2 for the VAE), so you may already
+have them. Once the files are in place, the built-in _Fibo 2.0 Edit Turbo_ style
+recognizes the model and the "Edit" button applies your text prompt as an edit
+instruction.
+
 ## Ming Image 0.2
 [Ming Image 0.2 Design](https://huggingface.co/Comfy-Org/Ming-Image) is a general
 purpose generation and [edit model](/edit-models). It can generate images from a

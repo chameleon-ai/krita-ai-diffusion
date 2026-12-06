@@ -402,6 +402,8 @@ def civitai_arch(base_model: str):
         return Arch.qwen2 if "2512" in name else Arch.qwen
     if "rmbg" in name:
         return Arch.rmbg3
+    if "fibo2_edit_turbo" in name:
+        return Arch.fibo2_e
     if "sensenova" in name or "u1.6" in name:
         return Arch.sensenova
     if "ming" in name:

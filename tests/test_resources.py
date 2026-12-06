@@ -48,6 +48,18 @@ def test_moss_arch_detection():
     assert Arch.from_string("unknown", "eps", "other_model.safetensors") is None
 
 
+def test_fibo2_arch_detection():
+    # Fibo 2.0 models report base_model "fibo2"; only the Edit Turbo fine-tune is supported.
+    assert (
+        Arch.from_string("fibo2", "eps", "fibo2_edit_turbo_int8_convrot.safetensors")
+        is Arch.fibo2_e
+    )
+    assert Arch.from_string("fibo2", "eps", "fibo2_edit_turbo_bf16.safetensors") is Arch.fibo2_e
+    # Dev and other Fibo 2.0 fine-tunes (without rmbg3 in the name) are unsupported.
+    assert Arch.from_string("fibo2", "eps", "fibo2_dev_bf16.safetensors") is None
+    assert Arch.from_string("fibo2", "eps", "rmbg3_int8_convrot.safetensors") is Arch.rmbg3
+
+
 def test_same_name_same_model():
     for m in res.all_models(include_deprecated=True):
         for o in res.all_models(include_deprecated=True):

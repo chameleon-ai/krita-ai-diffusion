@@ -28,4 +28,5 @@ default_checkpoint = {
     Arch.moss_e: "moss_image_sft_int8_convrot.safetensors",
     Arch.mage: "mage_flow_int8_convrot.safetensors",
     Arch.mage_e: "mage_flow_edit_int8_convrot.safetensors",
+    Arch.fibo2_e: "fibo2_edit_turbo_int8_convrot.safetensors",
 }

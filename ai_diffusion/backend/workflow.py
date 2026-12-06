@@ -78,6 +78,7 @@ _ming_remove_background_error = _("Remove Background requires a source image")
 
 # Module-level because `_` is shadowed inside encode_prompt.
 _moss_edit_error = _("MOSS Image Edit requires a source image")
+_fibo2_edit_error = _("Fibo 2.0 Edit requires a source image")
 
 # The auto_prompt branch of the official template: when the user provides a subject note,
 # a vision LLM rewrites the matte instruction. Only used when the Edit prompt is non-empty.
@@ -271,7 +272,7 @@ def load_checkpoint_with_lora(
                 clip = w.load_clip(te["ministral"], type="flux2")
             case Arch.krea2:
                 clip = w.load_clip(te["qwen_3vl_4b"], type="krea2")
-            case Arch.rmbg3:
+            case Arch.rmbg3 | Arch.fibo2_e:
                 clip = w.load_clip(te["qwen3vl_4b"], type="fibo2")
             case Arch.qwen2:
                 clip = w.load_clip(te["qwen_3vl_8b"], type="qwen_image")
@@ -719,6 +720,19 @@ def encode_prompt(
             instruction = generated
         prompt, latent = w.text_encode_fibo2(clip.model, image, instruction, vae)
         return prompt, latent
+    if arch is Arch.fibo2_e:
+        # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
+        # The user prompt is the edit instruction: with an image connected, Fibo 2.0
+        # treats any non-JSON prompt as an edit instruction. The node returns an empty
+        # latent and center-crops the source to extent.initial (the result size).
+        if image is None:
+            raise ValueError(_fibo2_edit_error)
+        prompt = cond.positive.prepare(w, cond.style_prompt)
+        if extent is None:
+            raise ValueError(_fibo2_edit_error)
+        return w.text_encode_fibo2(
+            clip.model, image, prompt, vae, width=extent.width, height=extent.height
+        )
     if arch is Arch.sensenova:
         # Bypasses reference-latent / IP-adapter / region logic (unsupported for this arch).
         # Source and control images are attached as raw references; the model generates from
@@ -1445,10 +1459,10 @@ def refine(
     model, regions = apply_attention_mask(w, model, cond, clip, extent.initial)
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
     in_image = w.load_image(image, alpha=models.arch.supports_alpha)
-    if models.arch is not Arch.rmbg3:
-        # RMBG handles its own sizing (TextEncodeFibo2 crops to a trained size), and the
-        # matte is resized back to the source by JoinImageWithAlpha. Resizing here to a
-        # multiple of 16 would stretch non-compliant resolutions, e.g. 1080 -> 1088.
+    if models.arch not in (Arch.rmbg3, Arch.fibo2_e):
+        # RMBG and Fibo 2.0 handle their own sizing (TextEncodeFibo2 center-crops the
+        # source to its result size). Resizing here to a multiple of 16 would stretch
+        # non-compliant resolutions, e.g. 1080 -> 1088.
         in_image = scale_to_initial(extent, w, in_image, models)
     te_name = models.text_encoder["qwen3vl_4b"] if models.arch is Arch.rmbg3 else None
     pe_names = _sensenova_pe_names(models) if models.arch is Arch.sensenova else None
@@ -1486,6 +1500,19 @@ def refine(
         background = w.join_image_with_alpha(in_image, mask)
         foreground = w.join_image_with_alpha(in_image, w.invert_mask(mask))
         w.send_image(w.batch_image(background, foreground))
+        return w
+    if models.arch is Arch.fibo2_e:
+        # Whole-image instruction edit: TextEncodeFibo2 center-cropped the source to
+        # extent.initial and returned an empty latent. Sample, decode, scale back to the
+        # target. Control layers / regions are not supported (see encode_prompt), so this
+        # branch returns early instead of falling through to the generic path.
+        latent = w.batch_latent(latent, misc.batch_count)
+        sampler_params = _sampler_params(sampling, extent.desired)
+        sampler = w.sampler_custom_advanced(model, prompt, latent, models.arch, **sampler_params)
+        out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
+        out_image = w.nsfw_filter(out_image, sensitivity=misc.nsfw_filter)
+        out_image = scale_to_target(extent, w, out_image, models)
+        w.send_image(out_image)
         return w
     if models.arch is Arch.qwen2 and cond.remove_background:
         # The decoded image is the edited RGBA result: the alpha channel is the matte of
@@ -1569,7 +1596,7 @@ def refine_region(
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
 
     in_image = w.load_image(ensure(images.initial_image), alpha=models.arch.supports_alpha)
-    if models.arch is not Arch.rmbg3:
+    if models.arch not in (Arch.rmbg3, Arch.fibo2_e):
         in_image = scale_to_initial(extent, w, in_image, models)
     if models.arch is Arch.rmbg3:
         # Produce a full-image alpha matte (white = foreground) and apply it to the source,
@@ -1597,6 +1624,24 @@ def refine_region(
             w.join_image_with_alpha(in_image, mask),
             w.join_image_with_alpha(in_image, w.invert_mask(mask)),
         )
+        out_image = scale_to_target(extent, w, out_image, models)
+        if extent.target != inpaint.target_bounds.extent:
+            out_image = w.crop_image(out_image, inpaint.target_bounds)
+        w.send_image(out_image)
+        return w
+    if models.arch is Arch.fibo2_e:
+        # Like RMBG, the model is not selection-aware: edit the whole image, then crop to
+        # the selected region, which is only a compositing boundary (the job bounds
+        # restrict the layer to the selection). Do not route through the generic path,
+        # which would apply set_latent_noise_mask, contradicting the whole-image edit.
+        prompt, latent = encode_prompt(
+            w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae, extent=extent.initial
+        )
+        latent = w.batch_latent(ensure(latent), misc.batch_count)
+        sampler_params = _sampler_params(sampling, extent.initial)
+        sampler = w.sampler_custom_advanced(model, prompt, latent, models.arch, **sampler_params)
+        out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
+        out_image = w.nsfw_filter(out_image, sensitivity=misc.nsfw_filter)
         out_image = scale_to_target(extent, w, out_image, models)
         if extent.target != inpaint.target_bounds.extent:
             out_image = w.crop_image(out_image, inpaint.target_bounds)
@@ -1997,9 +2042,9 @@ _control_instructions = {
 
 
 def build_instructions(cond: ConditioningInput, arch: Arch, inpaint: InpaintMode | None):
-    if arch is Arch.rmbg3:
-        # The fixed matte instruction is applied in encode_prompt; the user prompt is ignored.
-        # Do not prepend inpaint-mode / control instructions, which would corrupt it.
+    if arch in (Arch.rmbg3, Arch.fibo2_e):
+        # The edit instruction is the user prompt, applied in encode_prompt. Do not
+        # prepend inpaint-mode / control instructions, which would corrupt it.
         return cond.positive
     if arch in (Arch.qwen2, Arch.ming) and inpaint is InpaintMode.remove_background:
         # The fixed edit instruction is applied in encode_prompt; the user prompt is ignored.

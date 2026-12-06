@@ -93,6 +93,7 @@ class Arch(Enum):
     ernie = "ERNIE Image"
     krea2 = "Krea 2"
     rmbg3 = "RMBG 3.0"
+    fibo2_e = "Fibo 2.0 Edit Turbo"
     sensenova = "SenseNova U1.6"
     moss = "Moss"
     moss_e = "Moss Image Edit"
@@ -145,8 +146,10 @@ class Arch(Enum):
             return Arch.ernie
         if string == "krea2":
             return Arch.krea2
-        # RMBG-3.0 is a Fibo 2.0 fine-tune; the diffusion model reports base_model "fibo2".
-        # Only claim files named rmbg3, other Fibo 2.0 models are not supported (return None).
+        # Fibo 2.0 models report base_model "fibo2". Only the Edit Turbo fine-tune and
+        # the RMBG 3.0 matting model are supported; other Fibo 2.0 models return None.
+        if "fibo2_edit_turbo" in filename:
+            return Arch.fibo2_e
         if "rmbg3" in filename:
             return Arch.rmbg3
         # SenseNova U1.6 reports an unknown base model, so it is detected by filename.
@@ -221,7 +224,7 @@ class Arch(Enum):
 
     @property
     def supports_cfg(self):
-        return self not in [Arch.flux, Arch.flux_k, Arch.rmbg3, Arch.ming]
+        return self not in [Arch.flux, Arch.flux_k, Arch.rmbg3, Arch.fibo2_e, Arch.ming]
 
     @property
     def supports_alpha(self):
@@ -234,6 +237,7 @@ class Arch(Enum):
             Arch.qwen_e,
             Arch.qwen_e_p,
             Arch.rmbg3,
+            Arch.fibo2_e,
             Arch.sensenova,
             Arch.moss_e,
             Arch.mage_e,
@@ -289,7 +293,7 @@ class Arch(Enum):
                 return ["ministral"]
             case Arch.krea2:
                 return ["qwen_3vl_4b"]
-            case Arch.rmbg3:
+            case Arch.rmbg3 | Arch.fibo2_e:
                 return ["qwen3vl_4b"]
             case Arch.sensenova:
                 return []  # CLIP is embedded in the full checkpoint
@@ -324,6 +328,7 @@ class Arch(Enum):
             Arch.ernie,
             Arch.krea2,
             Arch.rmbg3,
+            Arch.fibo2_e,
             Arch.sensenova,
             Arch.moss,
             Arch.moss_e,
@@ -878,9 +883,12 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.text_encoder, Arch.all, "ministral"): ["ministral-3-3b", "ministral"],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_3vl_4b"): ["qwen3vl_4b", "qwen_3vl_4b", "qwen3-vl-4b"],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_3vl_8b"): ["qwen3vl_8b", "qwen_3vl_8b", "qwen3-vl-8b"],
-    # RMBG-3.0 (Fibo 2.0) uses a Qwen3-VL-4B text encoder, distinct from krea2's (different file/quantization).
+    # RMBG-3.0 and Fibo 2.0 Edit Turbo (Fibo 2.0 fine-tunes) use a Qwen3-VL-4B text encoder,
+    # distinct from krea2's (different file/quantization).
     # Discovered under Arch.all like the other text encoders.
-    resource_id(ResourceKind.text_encoder, Arch.all, "qwen3vl_4b"): ["qwen3vl_4b_int8_convrot", "rmbg3*qwen3vl"],
+    resource_id(ResourceKind.text_encoder, Arch.all, "qwen3vl_4b"): [
+        "qwen3vl_4b_int8_convrot", "qwen3vl_4b_bf16", "rmbg3*qwen3vl"
+    ],
     # SenseNova prompt enhancer: separate Qwen3.5-9B VLM for rewriting instructions.
     resource_id(ResourceKind.text_encoder, Arch.all, "sensenova_pe_i2i"): [
         "qwen3.5_9b_qwen_image_2.1_pe_i2i"
@@ -912,6 +920,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.vae, Arch.ernie, "default"): ["flux2"],
     resource_id(ResourceKind.vae, Arch.krea2, "default"): ["qwen_image"],
     resource_id(ResourceKind.vae, Arch.rmbg3, "default"): ["flux2-vae"],
+    resource_id(ResourceKind.vae, Arch.fibo2_e, "default"): ["flux2-vae"],
     resource_id(ResourceKind.vae, Arch.moss, "default"): ["flux2"],
     resource_id(ResourceKind.vae, Arch.moss_e, "default"): ["flux2"],
     # 4-channel RGBA VAE, specific to Ming Image 0.2 (keep it distinct from the generic Qwen VAE search).
@@ -960,6 +969,8 @@ required_resource_ids = {
     ResourceId(ResourceKind.vae, Arch.krea2, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.rmbg3, "qwen3vl_4b"),
     ResourceId(ResourceKind.vae, Arch.rmbg3, "default"),
+    ResourceId(ResourceKind.text_encoder, Arch.fibo2_e, "qwen3vl_4b"),
+    ResourceId(ResourceKind.vae, Arch.fibo2_e, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.moss, "qwen_35_9b"),
     ResourceId(ResourceKind.vae, Arch.moss, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.moss_e, "qwen_35_9b"),
