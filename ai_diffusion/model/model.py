@@ -71,7 +71,14 @@ from .custom_workflow import (
 )
 from .jobs import Job, JobKind, JobParams, JobQueue, JobRegion, JobState
 from .properties import ObservableProperties, Property
-from .region import Region, RegionLink, RootRegion, get_region_inpaint_mask, process_regions
+from .region import (
+    MaskSource,
+    Region,
+    RegionLink,
+    RootRegion,
+    get_region_inpaint_mask,
+    process_regions,
+)
 
 
 class QueueMode(Enum):
@@ -90,12 +97,6 @@ class Workspace(Enum):
 class ProgressKind(Enum):
     generation = 0
     upload = 1
-
-
-class MaskSource(Enum):
-    none = 0
-    selection = 1
-    region = 2
 
 
 class ErrorKind(Enum):
@@ -415,7 +416,7 @@ class DocumentModel(QObject, ObservableProperties):
                     )
                     input.conditioning = next_prompt.conditioning
                     params.metadata = params.metadata | next_prompt.metadata
-                    params.name = params.metadata.get("prompt_eval", params.name)
+                    params.set_name(params.metadata.get("prompt_eval", params.name))
             job = self.jobs.add(kind, copy(params))
             await self._enqueue_job(job, input, front=queue_mode is QueueMode.front)
 
@@ -863,7 +864,8 @@ class DocumentModel(QObject, ObservableProperties):
         behavior: ApplyRegionBehavior,
         prefix="",
     ):
-        name = f"{prefix}{job_region.prompt} ({params.seed})"
+        prompt = " ".join(job_region.prompt.splitlines())
+        name = f"{prefix}{prompt} ({params.seed})"
         region_layer = self.layers.find(QUuid(job_region.layer_id)) or self.layers.root
         # a previous apply from the same batch may have already created groups and re-linked
         region_layer = Region.link_target(region_layer)
