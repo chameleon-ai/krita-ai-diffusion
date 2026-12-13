@@ -8,7 +8,7 @@ from collections import deque
 from copy import copy
 from dataclasses import dataclass, replace
 from datetime import datetime
-from enum import Enum
+from enum import Enum, Flag
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, NamedTuple
@@ -81,10 +81,12 @@ from .region import (
 )
 
 
-class QueueMode(Enum):
-    back = 0
-    front = 1
-    replace = 2
+class QueueMode(Flag):
+    none = 0
+    back = 1
+    front = 2
+    replace = 4
+    batch = 8
 
 
 class Workspace(Enum):
@@ -190,8 +192,7 @@ class DocumentModel(QObject, ObservableProperties):
         self._edit_style_connection = self.edit_style.changed.connect(
             self._handle_edit_style_changed
         )
-        self._edit_style_active = False
-        self.edit_mode_changed.connect(self._on_edit_mode_changed)
+        self.edit_mode_changed.connect(self._update_active_style)
 
         self.jobs.selection_changed.connect(self.update_preview)
         connection.state_changed.connect(self._init_on_connect)
@@ -228,13 +229,7 @@ class DocumentModel(QObject, ObservableProperties):
         elif self.error.kind is ErrorKind.validation_warning:
             self.clear_error()
 
-    def generate(self):
-        self._generate(self.queue_mode)
-
-    def generate_replace(self):
-        self._generate(QueueMode.replace)
-
-    def _generate(self, queue_mode: QueueMode):
+    def generate(self, queue_mode: QueueMode = QueueMode.none):
         """Enqueue image generation for the current setup."""
         if self.layers.get_active() is None:
             return
@@ -249,9 +244,9 @@ class DocumentModel(QObject, ObservableProperties):
             self.report_error(util.log_error(e))
             return
         self.clear_error()
-        jobs = self.enqueue_jobs(
-            input, JobKind.diffusion, job_params, cond_orig, self.batch_count, queue_mode
-        )
+        count = max(self.batch_count, 10 if QueueMode.batch in queue_mode else 1)
+        queue_mode = queue_mode & ~QueueMode.batch
+        jobs = self.enqueue_jobs(input, JobKind.diffusion, job_params, cond_orig, count, queue_mode)
         eventloop.run(_report_errors(self, jobs))
 
     def get_generation_context(self):
@@ -386,15 +381,15 @@ class DocumentModel(QObject, ObservableProperties):
         params: JobParams,
         original_cond: ConditioningInput | None = None,
         count: int = 1,
-        queue_mode: QueueMode | None = None,
+        queue_mode: QueueMode = QueueMode.none,
     ):
         sampling = ensure(input.sampling)
         params.has_mask = input.images is not None and input.images.hires_mask is not None
         params.workflow_kind = input.kind
         params.result_count = input.batch_count
-        queue_mode = queue_mode or self.queue_mode
+        queue_mode = self.queue_mode if queue_mode is QueueMode.none else queue_mode
 
-        if queue_mode is QueueMode.replace:
+        if QueueMode.replace in queue_mode:
             if to_cancel := self.clear_queued():
                 await self._connection.client.cancel(to_cancel)
             queue_mode = QueueMode.back
@@ -418,7 +413,7 @@ class DocumentModel(QObject, ObservableProperties):
                     params.metadata = params.metadata | next_prompt.metadata
                     params.set_name(params.metadata.get("prompt_eval", params.name))
             job = self.jobs.add(kind, copy(params))
-            await self._enqueue_job(job, input, front=queue_mode is QueueMode.front)
+            await self._enqueue_job(job, input, front=QueueMode.front in queue_mode)
 
         if self.workspace is not Workspace.custom:
             self._track_style_usage(self.active_style)
@@ -1029,12 +1024,6 @@ class DocumentModel(QObject, ObservableProperties):
         self.edit_style_changed.emit(self.edit_style)
         self._update_active_style()
 
-    def _on_edit_mode_changed(self):
-        # Entering edit mode reuses the generation style if it can edit, so an
-        # edit style explicitly selected for a previous session no longer applies
-        self._edit_style_active = False
-        self._update_active_style()
-
     def _update_active_style(self):
         self.active_style_changed.emit(self.active_style)
 
@@ -1073,10 +1062,8 @@ class DocumentModel(QObject, ObservableProperties):
 
     @property
     def active_style(self):
-        if self.edit_mode and (
-            self._edit_style_active
-            or not resolve_arch(self.style, self._connection.client_if_connected).supports_edit
-        ):
+        style_arch = resolve_arch(self.style, self._connection.client_if_connected)
+        if self.edit_mode and not style_arch.supports_edit:
             return self.edit_style
         return self.style
 
@@ -1086,14 +1073,10 @@ class DocumentModel(QObject, ObservableProperties):
         if arch.is_edit:
             self.edit_style = style
             self.edit_mode = True
-            self._edit_style_active = True
-        elif self.edit_mode and arch.supports_edit:
-            self.edit_style = style
-            self._edit_style_active = True
         else:
             self.style = style
-            self.edit_mode = False
-            self._edit_style_active = False
+            if not arch.supports_edit:
+                self.edit_mode = False
         self._update_active_style()
 
     def _track_style_usage(self, style: Style):

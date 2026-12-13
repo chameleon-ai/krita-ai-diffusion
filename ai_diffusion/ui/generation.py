@@ -30,6 +30,7 @@ from ..model.jobs import JobKind
 from ..model.model import DocumentModel, MaskSource, ProgressKind
 from ..model.properties import Bind, Binding, bind
 from ..model.root import root
+from ..settings import settings
 from ..util import is_one
 from . import theme
 from .context import ContextWidget
@@ -42,6 +43,7 @@ from .widget import (
     ErrorBox,
     GenerateButton,
     LiveToggleButton,
+    QueueButton,
     StrengthWidget,
     StyleSelectWidget,
     WorkspaceSelectWidget,
@@ -111,13 +113,17 @@ class GenerationWidget(QWidget):
         self.context = ContextWidget(self)
 
         self.generate_button = GenerateButton(JobKind.diffusion, self)
+        self.queue_button = QueueButton(self)
         self.live_button = LiveToggleButton(self)
         self.live_button.clicked.connect(self.toggle_live)
 
         self.strength_slider = StrengthWidget()
 
         generate_layout = QHBoxLayout()
+        generate_layout.setSpacing(0)
         generate_layout.addWidget(self.generate_button, 1)
+        generate_layout.addWidget(self.queue_button)
+        generate_layout.addSpacing(4)
         generate_layout.addWidget(self.live_button)
 
         actions_layout = QVBoxLayout()
@@ -200,6 +206,12 @@ class GenerationWidget(QWidget):
         layout.addWidget(settings_area, 1)
 
         self.update_generate_options()
+        self.update_live()
+        settings.changed.connect(self._on_settings_changed)
+
+    def _on_settings_changed(self, name: str, value: object):
+        if name == "preview_reel_enabled":
+            self.update_live()
 
     @property
     def model(self):
@@ -226,13 +238,13 @@ class GenerationWidget(QWidget):
                 model.live.is_active_changed.connect(self.update_live),
                 self.add_region_button.clicked.connect(self.add_region),
                 self.region_prompt.activated.connect(model.generate),
-                self.generate_button.clicked.connect(model.generate),
-                self.generate_button.ctrl_clicked.connect(model.generate_replace),
+                self.generate_button.activated.connect(model.generate),
             ]
             self.region_prompt.regions = model.regions
             self.control_list.model = model
             self.context.model = model
             self.generate_button.model = model
+            self.queue_button.model = model
             self.advanced_settings.model = model
             self.progress_bar.model = model
             self.strength_slider.model = model
@@ -249,7 +261,8 @@ class GenerationWidget(QWidget):
         self.live_button.setChecked(active)
         self.live_button.setIcon(theme.icon("pause" if active else "play"))
         self.generate_button.setEnabled(not active)
-        self.preview_reel.setVisible(not active)
+        self.queue_button.setVisible(not settings.preview_reel_enabled)
+        self.preview_reel.setVisible(settings.preview_reel_enabled and not active)
         self.live_controls.setVisible(active)
         self.advanced_settings.setVisible(not active)
 
